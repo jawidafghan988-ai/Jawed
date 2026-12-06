@@ -1582,7 +1582,7 @@ class GameEngine(
       } else if (grounded && (abs(vx) > 2.0f || abs(moveDir) > 0.2f)) {
         if (abs(moveDir) > 0.1f) facingRight = moveDir > 0f
         enterPlayerState(PlayerState.SLIDE, duration = 0.44f)
-        vx = (if (facingRight) 1f else -1f) * 9.6f * speedMult
+        vx = TraversalController.slideEntryVelocity(vx, facingRight, speedMult)
         sound.play(SfxType.SLIDE)
         spawnDust(px, py, 6)
       }
@@ -1604,9 +1604,9 @@ class GameEngine(
         vy = -2.2f
         enterPlayerState(PlayerState.DROP_DOWN, duration = 0f)
         return
-      } else if (abs(vx) > 4.2f && !forcedLow && playerState != PlayerState.CRAWL) {
+      } else if (abs(vx) >= TraversalTuning.SLIDE_MIN_ENTRY_SPEED && !forcedLow && playerState != PlayerState.CRAWL) {
         enterPlayerState(PlayerState.SLIDE, duration = 0.42f)
-        vx = (if (facingRight) 1f else -1f) * 9.2f * speedMult
+        vx = TraversalController.slideEntryVelocity(vx, facingRight, speedMult)
         sound.play(SfxType.SLIDE)
       } else if (abs(moveDir) > 0.12f) {
         facingRight = moveDir > 0f
