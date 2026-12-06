@@ -2312,10 +2312,13 @@ object StickmanRig {
             // Two-hand carbon staff: dark core, coloured end caps and tactile grip bands.
             drawLine(Color(0xFF202A38).copy(alpha = alpha), butt, tip, strokeWidth = (0.092f * pixelsPerMeter).coerceAtLeast(6f), cap = StrokeCap.Round)
             drawLine(wColor.copy(alpha = alpha * 0.92f), butt, tip, strokeWidth = (0.035f * pixelsPerMeter).coerceAtLeast(2.5f), cap = StrokeCap.Round)
-            for (u in listOf(0.16f, 0.22f, 0.78f, 0.84f)) {
-              val band = Offset(butt.x + (tip.x - butt.x) * u, butt.y + (tip.y - butt.y) * u)
-              drawCircle(Color(0xFFCBD5E1).copy(alpha = alpha * 0.8f), (0.045f * pixelsPerMeter).coerceAtLeast(2f), band)
-            }
+            val staffDx = tip.x - butt.x
+            val staffDy = tip.y - butt.y
+            val bandRadius = (0.045f * pixelsPerMeter).coerceAtLeast(2f)
+            drawCircle(Color(0xFFCBD5E1).copy(alpha = alpha * 0.8f), bandRadius, Offset(butt.x + staffDx * 0.16f, butt.y + staffDy * 0.16f))
+            drawCircle(Color(0xFFCBD5E1).copy(alpha = alpha * 0.8f), bandRadius, Offset(butt.x + staffDx * 0.22f, butt.y + staffDy * 0.22f))
+            drawCircle(Color(0xFFCBD5E1).copy(alpha = alpha * 0.8f), bandRadius, Offset(butt.x + staffDx * 0.78f, butt.y + staffDy * 0.78f))
+            drawCircle(Color(0xFFCBD5E1).copy(alpha = alpha * 0.8f), bandRadius, Offset(butt.x + staffDx * 0.84f, butt.y + staffDy * 0.84f))
             drawCircle(wColor.copy(alpha = alpha), (0.075f * pixelsPerMeter).coerceAtLeast(3f), butt)
             drawCircle(wColor.copy(alpha = alpha), (0.075f * pixelsPerMeter).coerceAtLeast(3f), tip)
           }
