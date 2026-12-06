@@ -21,6 +21,7 @@ data class TraversalInput(
   val wallContact: Boolean = false,
   val ledgeAvailable: Boolean = false,
   val obstacle: ObstacleClass = ObstacleClass.NONE,
+  val clearanceAboveFeet: Float = Float.POSITIVE_INFINITY,
 )
 
 data class TraversalState(
@@ -113,7 +114,8 @@ object TraversalController {
         stance = when {
           input.grounded && input.crouchHeld && speed > 0.45f -> BodyStance.CRAWLING
           input.grounded && input.crouchHeld -> BodyStance.CROUCHING
-          else -> BodyStance.STANDING
+          canStandInClearance(input.clearanceAboveFeet, standingHeight) -> BodyStance.STANDING
+          else -> previous.stance
         }
       }
     }
