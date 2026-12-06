@@ -1,31 +1,18 @@
 package com.example.game.physics
 
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 
-/**
- * Deterministic, allocation-light traversal state solver for SHADOW.
- *
- * This is deliberately independent of Android/Compose so the movement rules can be
- * unit-tested and reused by the fixed-step GameEngine. Distances are metres and
- * velocities are metres/second. Call once per fixed simulation step.
- */
-enum class BodyStance {
-  STANDING, CROUCHING, SLIDING, CRAWLING, SITTING, LYING
-}
-
-enum class TraversalAction {
-  NONE, SLIDE, CRAWL, VAULT, KONG_VAULT, WALL_RUN, WALL_JUMP, LEDGE_GRAB, LEDGE_CLIMB
-}
-
-enum class ObstacleClass {
-  NONE, LOW_BARRIER, WAIST_HIGH, CHEST_HIGH, TALL_WALL, OVERHEAD_GAP, LEDGE
-}
+/** Deterministic traversal rules. Distances use metres; velocities use metres/second. */
+enum class BodyStance { STANDING, CROUCHING, SLIDING, CRAWLING, SITTING, LYING }
+enum class TraversalAction { NONE, SLIDE, CRAWL, VAULT, KONG_VAULT, WALL_RUN, WALL_JUMP, LEDGE_GRAB, LEDGE_CLIMB }
+enum class ObstacleClass { NONE, LOW_BARRIER, WAIST_HIGH, CHEST_HIGH, TALL_WALL, OVERHEAD_GAP, LEDGE }
 
 data class TraversalInput(
   val moveX: Float,
-  val moveY: Float,
+  val moveY: Float = 0f,
   val sprintHeld: Boolean = false,
   val crouchHeld: Boolean = false,
   val interactPressed: Boolean = false,
@@ -39,10 +26,10 @@ data class TraversalInput(
 data class TraversalState(
   val stance: BodyStance = BodyStance.STANDING,
   val action: TraversalAction = TraversalAction.NONE,
-  val stanceBlend: Float = 1f,
   val actionTime: Float = 0f,
   val slideSpeed: Float = 0f,
   val cooldown: Float = 0f,
+  val colliderHeight: Float = PhysicsConfig.PLAYER_STAND_HEIGHT,
 )
 
 data class TraversalOutput(
@@ -53,7 +40,6 @@ data class TraversalOutput(
   val movementLocked: Boolean,
 )
 
-/** Tunable values are centralised here rather than scattered through input branches. */
 object TraversalTuning {
   const val CROUCH_HEIGHT = 1.02f
   const val CRAWL_HEIGHT = 0.62f
@@ -66,7 +52,7 @@ object TraversalTuning {
   const val SLIDE_MIN_SPEED = 1.15f
   const val SLIDE_MAX_SPEED = 9.0f
   const val SLIDE_DURATION = 1.05f
-  const val STANCE_BLEND_RATE = 11.0f
+  const val COLLIDER_BLEND_RATE = 18.0f
   const val ACTION_COOLDOWN = 0.22f
   const val VAULT_SPEED_MIN = 2.2f
   const val KONG_VAULT_SPEED_MIN = 5.2f
@@ -79,9 +65,8 @@ object TraversalController {
   private const val EPSILON = 0.0001f
 
   /**
-   * Advances the traversal state by one fixed step. The caller remains responsible
-   * for applying the returned speed/stance to the main physics body and collision
-   * solver; this function never teleports the player or bypasses collision checks.
+   * Advances one fixed step. The caller must apply the returned collider dimensions
+   * through CollisionSystem; this solver never teleports the player or skips collision checks.
    */
   fun step(
     previous: TraversalState,
@@ -101,15 +86,14 @@ object TraversalController {
 
     if (action != TraversalAction.NONE) {
       actionTime += step
-      val actionFinished = when (action) {
+      val finished = when (action) {
         TraversalAction.SLIDE -> actionTime >= TraversalTuning.SLIDE_DURATION ||
           slideSpeed <= TraversalTuning.SLIDE_MIN_SPEED
-        TraversalAction.WALL_RUN -> actionTime >= TraversalTuning.WALL_RUN_MAX_TIME ||
-          !input.wallContact
+        TraversalAction.WALL_RUN -> actionTime >= TraversalTuning.WALL_RUN_MAX_TIME || !input.wallContact
         TraversalAction.LEDGE_GRAB -> !input.ledgeAvailable
         else -> actionTime >= 0.52f
       }
-      if (actionFinished) {
+      if (finished) {
         action = TraversalAction.NONE
         actionTime = 0f
       }
@@ -120,8 +104,7 @@ object TraversalController {
       stance = BodyStance.SLIDING
     } else if (action == TraversalAction.NONE && cooldown <= EPSILON) {
       val wantsLowProfile = input.crouchHeld || input.moveY > 0.55f
-      if (input.grounded && input.sprintHeld && wantsLowProfile &&
-        speed >= TraversalTuning.SLIDE_MIN_ENTRY_SPEED) {
+      if (input.grounded && input.sprintHeld && wantsLowProfile && speed >= TraversalTuning.SLIDE_MIN_ENTRY_SPEED) {
         action = TraversalAction.SLIDE
         actionTime = 0f
         slideSpeed = min(TraversalTuning.SLIDE_MAX_SPEED, speed * TraversalTuning.SLIDE_ENTRY_BOOST)
@@ -137,13 +120,7 @@ object TraversalController {
 
     if (action == TraversalAction.NONE && cooldown <= EPSILON) {
       action = selectAction(input, speed)
-      if (action != TraversalAction.NONE) {
-        actionTime = 0f
-        if (action == TraversalAction.SLIDE) {
-          slideSpeed = min(TraversalTuning.SLIDE_MAX_SPEED, speed * TraversalTuning.SLIDE_ENTRY_BOOST)
-          stance = BodyStance.SLIDING
-        }
-      }
+      if (action != TraversalAction.NONE) actionTime = 0f
     }
 
     val targetHeight = when (stance) {
@@ -154,28 +131,27 @@ object TraversalController {
       BodyStance.SITTING -> TraversalTuning.SITTING_HEIGHT
       BodyStance.LYING -> TraversalTuning.LYING_HEIGHT
     }
-    val blend = (previous.stanceBlend +
-      (1f - previous.stanceBlend) * (1f - kotlin.math.exp(-TraversalTuning.STANCE_BLEND_RATE * step)))
-      .coerceIn(0f, 1f)
+    val blend = 1f - exp(-TraversalTuning.COLLIDER_BLEND_RATE * step)
+    val nextHeight = previous.colliderHeight + (targetHeight - previous.colliderHeight) * blend
     val next = TraversalState(
       stance = stance,
       action = action,
-      stanceBlend = blend,
       actionTime = actionTime,
       slideSpeed = slideSpeed,
       cooldown = if (previous.action != TraversalAction.NONE && action == TraversalAction.NONE)
         TraversalTuning.ACTION_COOLDOWN else cooldown,
+      colliderHeight = nextHeight,
     )
     return TraversalOutput(
       state = next,
-      colliderHeight = targetHeight,
+      colliderHeight = nextHeight,
       colliderHalfWidth = halfWidth,
       maxHorizontalSpeed = if (action == TraversalAction.SLIDE) slideSpeed else Float.POSITIVE_INFINITY,
       movementLocked = action == TraversalAction.LEDGE_GRAB || action == TraversalAction.LEDGE_CLIMB,
     )
   }
 
-  /** Chooses a contextual parkour move; actual execution must still pass collision tests. */
+  /** Contextual parkour selection only; execution must still pass world collision checks. */
   fun selectAction(input: TraversalInput, speed: Float = abs(input.moveX)): TraversalAction {
     if (input.ledgeAvailable && input.interactPressed) return TraversalAction.LEDGE_GRAB
     if (input.wallContact && input.sprintHeld && speed >= TraversalTuning.WALL_RUN_SPEED_MIN)
@@ -184,20 +160,17 @@ object TraversalController {
     if (!input.grounded && input.ledgeAvailable) return TraversalAction.LEDGE_GRAB
     if (!input.grounded || input.obstacle == ObstacleClass.NONE) return TraversalAction.NONE
     return when (input.obstacle) {
-      ObstacleClass.LOW_BARRIER -> if (speed >= TraversalTuning.VAULT_SPEED_MIN)
-        TraversalAction.VAULT else TraversalAction.NONE
+      ObstacleClass.LOW_BARRIER -> if (speed >= TraversalTuning.VAULT_SPEED_MIN) TraversalAction.VAULT else TraversalAction.NONE
       ObstacleClass.WAIST_HIGH, ObstacleClass.CHEST_HIGH ->
         if (speed >= TraversalTuning.KONG_VAULT_SPEED_MIN) TraversalAction.KONG_VAULT
-        else if (speed >= TraversalTuning.VAULT_SPEED_MIN) TraversalAction.VAULT
-        else TraversalAction.NONE
+        else if (speed >= TraversalTuning.VAULT_SPEED_MIN) TraversalAction.VAULT else TraversalAction.NONE
       ObstacleClass.TALL_WALL -> if (input.jumpPressed) TraversalAction.WALL_JUMP else TraversalAction.NONE
       ObstacleClass.LEDGE -> if (input.interactPressed) TraversalAction.LEDGE_GRAB else TraversalAction.NONE
-      ObstacleClass.OVERHEAD_GAP -> TraversalAction.NONE
-      ObstacleClass.NONE -> TraversalAction.NONE
+      ObstacleClass.OVERHEAD_GAP, ObstacleClass.NONE -> TraversalAction.NONE
     }
   }
 
-  /** Safe collider-height target for stance changes; never grows through a ceiling. */
+  /** Prevents a standing collider from expanding into a ceiling. */
   fun canStandInClearance(clearanceAboveFeet: Float, standingHeight: Float = PhysicsConfig.PLAYER_STAND_HEIGHT): Boolean =
     clearanceAboveFeet + 0.001f >= standingHeight
 }
