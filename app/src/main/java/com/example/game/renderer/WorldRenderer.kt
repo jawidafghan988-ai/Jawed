@@ -215,6 +215,33 @@ object WorldRenderer {
         frontPath.close()
         drawPath(frontPath, color = frontColor)
 
+        // Deterministic industrial panel seams and fasteners add surface texture without bitmap allocations.
+        if (plat.kind != PlatformKind.ROOFTOP && plat.kind != PlatformKind.HAZARD_ELECTRIC && plat.height > 0.22f) {
+          val panelCount = ((plat.width / 1.8f).toInt()).coerceIn(1, 12)
+          for (panel in 1 until panelCount) {
+            val seamX = plat.left + plat.width * panel / panelCount
+            val seamTop = project(seamX, plat.top - 0.07f, frontZ)
+            val seamBottom = project(seamX, plat.bottom + 0.07f, frontZ)
+            drawLine(Color(0xFF0B1220).copy(alpha = 0.48f), seamTop, seamBottom, strokeWidth = 1.6f)
+            drawCircle(Color(0xFFCBD5E1).copy(alpha = 0.62f), radius = 1.7f, center = seamTop)
+            drawCircle(Color(0xFF64748B).copy(alpha = 0.78f), radius = 1.5f, center = seamBottom)
+          }
+          val boltLeft = project(plat.left + 0.16f, plat.top - 0.16f, frontZ)
+          val boltRight = project(plat.right - 0.16f, plat.top - 0.16f, frontZ)
+          drawCircle(Color(0xFFCBD5E1).copy(alpha = 0.72f), radius = 2f, center = boltLeft)
+          drawCircle(Color(0xFFCBD5E1).copy(alpha = 0.72f), radius = 2f, center = boltRight)
+        }
+
+        if (plat.kind == PlatformKind.HAZARD_ELECTRIC) {
+          val stripeCount = ((plat.width / 0.72f).toInt()).coerceIn(2, 18)
+          for (stripe in 0 until stripeCount) {
+            val sx = plat.left + stripe * (plat.width / stripeCount)
+            val a = project(sx, plat.top - 0.02f, frontZ)
+            val b = project((sx + 0.30f).coerceAtMost(plat.right), plat.bottom + 0.02f, frontZ)
+            drawLine(Color(0xFFFFE4E6).copy(alpha = 0.46f), a, b, strokeWidth = 2.2f)
+          }
+        }
+
         if (plat.kind == PlatformKind.ROOFTOP && plat.height > 4f) {
           val cols = ((plat.width / 2.2f).toInt()).coerceIn(1, 14)
           for (c in 0 until cols) {
