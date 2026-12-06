@@ -1,8 +1,8 @@
 package com.example.game.renderer
 
-import android.content.res.Resources
-import android.graphics.Bitmap
+import android.content.res.AssetManager
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
@@ -10,69 +10,88 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
-import com.example.R
 import com.example.game.model.ObstacleKind
 import com.example.game.model.PlatformKind
 import com.example.game.model.WeaponType
 import kotlin.math.floor
 
-/** Shared library of 100 distinct industrial, masonry, fabric and energy material tiles. */
-class GameTextureLibrary private constructor(private val materials: List<ImageBitmap>) {
-  val materialCount: Int get() = materials.size
-  fun material(index: Int): ImageBitmap = materials[Math.floorMod(index, materials.size)]
+/**
+ * Lazy, bounded cache for the 1,000 SHADOW material assets.
+ * Only textures actually requested by visible world geometry are decoded.
+ */
+class GameTextureLibrary private constructor(private val assets: AssetManager) {
+  private val cache = object : LruCache<Int, ImageBitmap>(CACHE_CAPACITY) {
+    override fun sizeOf(key: Int, value: ImageBitmap): Int = TILE_BYTES_KB
+  }
+
+  val materialCount: Int get() = TEXTURE_COUNT
+
+  @Synchronized
+  fun material(index: Int): ImageBitmap {
+    val id = Math.floorMod(index, TEXTURE_COUNT)
+    cache.get(id)?.let { return it }
+    val bitmap = assets.open(materialAssetPath(id)).use { stream ->
+      BitmapFactory.decodeStream(stream)
+        ?: error("Unable to decode SHADOW material $id")
+    }
+    require(bitmap.width == TILE_SIZE && bitmap.height == TILE_SIZE) {
+      "SHADOW material $id must be $TILE_SIZE x $TILE_SIZE"
+    }
+    val image = bitmap.asImageBitmap()
+    cache.put(id, image)
+    return image
+  }
 
   fun platformTexture(kind: PlatformKind, chapterIndex: Int): ImageBitmap {
     val family = when (kind) {
       PlatformKind.ROOFTOP -> 0
-      PlatformKind.BRIDGE -> 8
-      PlatformKind.CRANE_MOVING -> 16
-      PlatformKind.FIRE_ESCAPE -> 24
-      PlatformKind.WALL_PILLAR -> 32
-      PlatformKind.HAZARD_ELECTRIC -> 40
-      PlatformKind.LADDER -> 48
-      PlatformKind.PIPE_WALKWAY -> 56
+      PlatformKind.BRIDGE -> 1
+      PlatformKind.CRANE_MOVING -> 2
+      PlatformKind.FIRE_ESCAPE -> 3
+      PlatformKind.WALL_PILLAR -> 4
+      PlatformKind.HAZARD_ELECTRIC -> 5
+      PlatformKind.LADDER -> 6
+      PlatformKind.PIPE_WALKWAY -> 7
     }
-    return material(family + (chapterIndex - 1) * 3)
+    return material(family * 120 + Math.floorMod(chapterIndex - 1, 8) * 13)
   }
 
   fun obstacleTexture(kind: ObstacleKind, chapterIndex: Int): ImageBitmap {
     val family = when (kind) {
-      ObstacleKind.VAULT_BARRIER -> 64
-      ObstacleKind.HIGH_CLIMB_BLOCK -> 16
-      ObstacleKind.SLIDE_OVERHEAD -> 88
-      ObstacleKind.BREAKABLE_CRATE -> 24
-      ObstacleKind.EXPLOSIVE_CANISTER -> 32
+      ObstacleKind.VAULT_BARRIER -> 8
+      ObstacleKind.HIGH_CLIMB_BLOCK -> 9
+      ObstacleKind.SLIDE_OVERHEAD -> 10
+      ObstacleKind.BREAKABLE_CRATE -> 11
+      ObstacleKind.EXPLOSIVE_CANISTER -> 12
     }
-    return material(family + (chapterIndex - 1) * 2)
+    return material(family * 64 + Math.floorMod(chapterIndex - 1, 8) * 7)
   }
 
   fun weaponTexture(type: WeaponType): ImageBitmap {
     val family = when (type) {
-      WeaponType.UNARMED -> 64
-      WeaponType.SHORT_BLADE -> 72
-      WeaponType.COMBAT_SWORD -> 80
-      WeaponType.LONG_STAFF -> 88
-      WeaponType.ENERGY_WEAPON -> 96
+      WeaponType.UNARMED -> 13
+      WeaponType.SHORT_BLADE -> 14
+      WeaponType.COMBAT_SWORD -> 15
+      WeaponType.LONG_STAFF -> 16
+      WeaponType.ENERGY_WEAPON -> 17
     }
-    return material(family)
+    return material(850 + (family - 13) * 24)
   }
 
   companion object {
-    const val TEXTURE_COUNT = 100
-    fun load(resources: Resources): GameTextureLibrary {
-      val atlas = BitmapFactory.decodeResource(resources, R.drawable.shadow_material_atlas)
-        ?: error("Missing SHADOW raster texture atlas")
-      require(atlas.width >= 640 && atlas.height >= 640) { "SHADOW texture atlas must be 640 x 640 or larger" }
-      val images = (0 until TEXTURE_COUNT).map { index ->
-        Bitmap.createBitmap(atlas, (index % 10) * 64, (index / 10) * 64, 64, 64).asImageBitmap()
-      }
-      atlas.recycle()
-      return GameTextureLibrary(images)
-    }
+    const val TEXTURE_COUNT = 1000
+    const val TILE_SIZE = 64
+    private const val CACHE_CAPACITY = 128
+    private const val TILE_BYTES_KB = 16
+
+    fun materialAssetPath(index: Int): String =
+      "game/art/materials/mat_${String.format(java.util.Locale.ROOT, "%04d", Math.floorMod(index, TEXTURE_COUNT))}.png"
+
+    fun load(assets: AssetManager): GameTextureLibrary = GameTextureLibrary(assets)
   }
 }
 
-/** Repeats a texture tile through a clipped polygon, preserving the projected shape. */
+/** Repeats a material tile through a clipped polygon without changing collision geometry. */
 fun DrawScope.drawMaterialTexture(path: Path, image: ImageBitmap, bounds: Rect, alpha: Float = 0.36f, tileSize: Float = 64f) {
   if (bounds.width <= 0f || bounds.height <= 0f || alpha <= 0f) return
   val tile = tileSize.coerceAtLeast(16f)
