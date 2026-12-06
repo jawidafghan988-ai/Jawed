@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       ShadowTheme {
-        val gameTextures = remember { GameTextureLibrary.load(resources) }
+        val gameTextures = remember { GameTextureLibrary.load(assets) }
         var hasPlayedIntro by rememberSaveable { mutableStateOf(false) }
         var destination by rememberSaveable {
           mutableStateOf(if (hasPlayedIntro) AppDestination.MAIN_MENU else AppDestination.INTRO)
