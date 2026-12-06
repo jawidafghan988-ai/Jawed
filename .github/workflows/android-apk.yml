@@ -1,4 +1,5 @@
 name: Build Android APK
+# Validate the current SHADOW upgrade branch before merge.
 
 on:
   push:
