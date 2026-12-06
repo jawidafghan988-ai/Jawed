@@ -860,7 +860,7 @@ class GameEngine(
       return
     }
 
-    if (grounded && input.isCrouchOrDown() && abs(moveDir) < 0.08f && !overheadBlocked &&
+    if (grounded && input.isCrouchOrDown() && abs(moveDir) < 0.08f && abs(vx) < 0.35f && !overheadBlocked &&
       playerState !in ATTACK_STATES && playerState !in HIT_LOCK_STATES &&
       playerState !in TRAVERSAL_LOCK_STATES
     ) {
