@@ -65,6 +65,24 @@ object TraversalTuning {
 object TraversalController {
   private const val EPSILON = 0.0001f
 
+  /** Preserves approach momentum instead of assigning every slide the same launch speed. */
+  fun slideEntryVelocity(
+    horizontalVelocity: Float,
+    facingRight: Boolean,
+    speedMultiplier: Float = 1f,
+  ): Float {
+    val direction = when {
+      horizontalVelocity > 0.35f -> 1f
+      horizontalVelocity < -0.35f -> -1f
+      facingRight -> 1f
+      else -> -1f
+    }
+    val approachSpeed = abs(horizontalVelocity)
+    val launchSpeed = (approachSpeed * TraversalTuning.SLIDE_ENTRY_BOOST)
+      .coerceIn(TraversalTuning.SLIDE_MIN_ENTRY_SPEED, TraversalTuning.SLIDE_MAX_SPEED)
+    return direction * launchSpeed * speedMultiplier.coerceAtLeast(0f)
+  }
+
   /**
    * Advances one fixed step. The caller must apply the returned collider dimensions
    * through CollisionSystem; this solver never teleports the player or skips collision checks.
