@@ -13,16 +13,15 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import com.example.game.model.ObstacleKind
 import com.example.game.model.PlatformKind
 import com.example.game.model.WeaponType
+import java.util.zip.ZipInputStream
 import kotlin.math.floor
 
-/**
- * Lazy, bounded cache for the 1,000 SHADOW material assets.
- * Only textures actually requested by visible world geometry are decoded.
- */
+/** Lazy, bounded cache for 1,000 unique materials stored in ten 100-file packs. */
 class GameTextureLibrary private constructor(private val assets: AssetManager) {
-  private val cache = object : LruCache<Int, ImageBitmap>(CACHE_CAPACITY) {
+  private val cache = object : LruCache<Int, ImageBitmap>(TEXTURE_COUNT) {
     override fun sizeOf(key: Int, value: ImageBitmap): Int = TILE_BYTES_KB
   }
+  private val loadedPacks = HashSet<Int>()
 
   val materialCount: Int get() = TEXTURE_COUNT
 
@@ -30,16 +29,33 @@ class GameTextureLibrary private constructor(private val assets: AssetManager) {
   fun material(index: Int): ImageBitmap {
     val id = Math.floorMod(index, TEXTURE_COUNT)
     cache.get(id)?.let { return it }
-    val bitmap = assets.open(materialAssetPath(id)).use { stream ->
-      BitmapFactory.decodeStream(stream)
-        ?: error("Unable to decode SHADOW material $id")
+    loadPack(id / PACK_SIZE)
+    return cache.get(id) ?: error("Missing SHADOW material $id in its pack")
+  }
+
+  private fun loadPack(pack: Int) {
+    if (!loadedPacks.add(pack)) return
+    val path = packAssetPath(pack)
+    try {
+      ZipInputStream(assets.open(path)).use { zip ->
+        while (true) {
+          val entry = zip.nextEntry ?: break
+          if (!entry.isDirectory && entry.name.endsWith(".png")) {
+            val bytes = zip.readBytes()
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+              ?: error("Unable to decode ${entry.name}")
+            require(bitmap.width == TILE_SIZE && bitmap.height == TILE_SIZE) {
+              "SHADOW material ${entry.name} must be $TILE_SIZE x $TILE_SIZE"
+            }
+            cache.put(entry.name.removePrefix("mat_").removeSuffix(".png").toInt(), bitmap.asImageBitmap())
+          }
+          zip.closeEntry()
+        }
+      }
+    } catch (error: Throwable) {
+      loadedPacks.remove(pack)
+      throw error
     }
-    require(bitmap.width == TILE_SIZE && bitmap.height == TILE_SIZE) {
-      "SHADOW material $id must be $TILE_SIZE x $TILE_SIZE"
-    }
-    val image = bitmap.asImageBitmap()
-    cache.put(id, image)
-    return image
   }
 
   fun platformTexture(kind: PlatformKind, chapterIndex: Int): ImageBitmap {
@@ -81,11 +97,11 @@ class GameTextureLibrary private constructor(private val assets: AssetManager) {
   companion object {
     const val TEXTURE_COUNT = 1000
     const val TILE_SIZE = 64
-    private const val CACHE_CAPACITY = 128
+    const val PACK_SIZE = 100
     private const val TILE_BYTES_KB = 16
 
-    fun materialAssetPath(index: Int): String =
-      "game/art/materials/mat_${String.format(java.util.Locale.ROOT, "%04d", Math.floorMod(index, TEXTURE_COUNT))}.png"
+    fun packAssetPath(pack: Int): String =
+      "game/art/materials/material_pack_${String.format(java.util.Locale.ROOT, "%02d", Math.floorMod(pack, 10))}.zip"
 
     fun load(assets: AssetManager): GameTextureLibrary = GameTextureLibrary(assets)
   }
