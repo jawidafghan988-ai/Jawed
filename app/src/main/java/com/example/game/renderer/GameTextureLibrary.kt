@@ -96,9 +96,9 @@ class GameTextureLibrary private constructor(private val assets: AssetManager) {
 
   companion object {
     const val TEXTURE_COUNT = 1000
-    const val TILE_SIZE = 64
+    const val TILE_SIZE = 32
     const val PACK_SIZE = 100
-    private const val TILE_BYTES_KB = 16
+    private const val TILE_BYTES_KB = 4
 
     fun packAssetPath(pack: Int): String =
       "game/art/materials/material_pack_${String.format(java.util.Locale.ROOT, "%02d", Math.floorMod(pack, 10))}.zip"
