@@ -128,4 +128,29 @@ class TraversalControllerTest {
     assertTrue(TraversalController.canEnterSlide(-5.2f))
   }
 
+  @Test
+  fun wallRunRequiresContactSprintAndMinimumSpeed() {
+    val input = TraversalInput(moveX = 1f, sprintHeld = true, wallContact = true)
+    assertEquals(TraversalAction.WALL_RUN, TraversalController.selectAction(input, speed = 5f))
+    assertEquals(TraversalAction.NONE, TraversalController.selectAction(input, speed = 3.5f))
+    assertEquals(TraversalAction.NONE,
+      TraversalController.selectAction(input.copy(wallContact = false), speed = 5f))
+  }
+
+  @Test
+  fun wallJumpAndAirborneLedgeGrabAreContextual() {
+    assertEquals(
+      TraversalAction.WALL_JUMP,
+      TraversalController.selectAction(
+        TraversalInput(moveX = 0f, grounded = false, wallContact = true, jumpPressed = true),
+      ),
+    )
+    assertEquals(
+      TraversalAction.LEDGE_GRAB,
+      TraversalController.selectAction(
+        TraversalInput(moveX = 0f, grounded = false, ledgeAvailable = true),
+      ),
+    )
+  }
+
 }
