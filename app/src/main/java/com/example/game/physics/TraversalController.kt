@@ -102,6 +102,7 @@ object TraversalController {
     var action = previous.action
     var actionTime = previous.actionTime
     var slideSpeed = previous.slideSpeed
+    var justFinishedAction = false
 
     if (action != TraversalAction.NONE) {
       actionTime += step
@@ -115,13 +116,14 @@ object TraversalController {
       if (finished) {
         action = TraversalAction.NONE
         actionTime = 0f
+        justFinishedAction = true
       }
     }
 
     if (action == TraversalAction.SLIDE) {
       slideSpeed = max(0f, slideSpeed - TraversalTuning.SLIDE_FRICTION * step)
       stance = BodyStance.SLIDING
-    } else if (action == TraversalAction.NONE && cooldown <= EPSILON) {
+    } else if (action == TraversalAction.NONE && cooldown <= EPSILON && !justFinishedAction) {
       val wantsLowProfile = input.crouchHeld || input.moveY > 0.55f
       if (input.grounded && input.sprintHeld && wantsLowProfile && speed >= TraversalTuning.SLIDE_MIN_ENTRY_SPEED) {
         action = TraversalAction.SLIDE
@@ -138,7 +140,7 @@ object TraversalController {
       }
     }
 
-    if (action == TraversalAction.NONE && cooldown <= EPSILON) {
+    if (action == TraversalAction.NONE && cooldown <= EPSILON && !justFinishedAction) {
       action = selectAction(input, speed)
       if (action != TraversalAction.NONE) actionTime = 0f
     }
