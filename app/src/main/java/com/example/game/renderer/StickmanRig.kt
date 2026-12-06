@@ -2268,6 +2268,30 @@ object StickmanRig {
           if (isAttacking) {
             drawLine(wColor.copy(alpha = 0.42f), butt, tip, strokeWidth = (0.115f * pixelsPerMeter).coerceAtLeast(8f), cap = StrokeCap.Round)
           }
+          // Metallic edge highlight and compact crossguard add readable weapon material
+          // without changing the hand anchor, blade length, or combat hitbox geometry.
+          if (weapon != WeaponType.LONG_STAFF) {
+            val nx = -uy
+            val ny = ux
+            val edgeStart = Offset(butt.x + nx * 1.8f, butt.y + ny * 1.8f)
+            val edgeEnd = Offset(tip.x + nx * 1.8f, tip.y + ny * 1.8f)
+            drawLine(
+              Color(0xFFDCE6F2).copy(alpha = if (weapon == WeaponType.ENERGY_WEAPON) 0.72f else 0.58f),
+              edgeStart,
+              edgeEnd,
+              strokeWidth = (0.012f * pixelsPerMeter).coerceAtLeast(1.1f),
+              cap = StrokeCap.Round,
+            )
+            val guardHalf = (0.075f * pixelsPerMeter).coerceIn(3f, 10f)
+            val guardCenter = Offset(butt.x + ux * (0.10f * pixelsPerMeter), butt.y + uy * (0.10f * pixelsPerMeter))
+            drawLine(
+              Color(0xFF94A3B8),
+              Offset(guardCenter.x - nx * guardHalf, guardCenter.y - ny * guardHalf),
+              Offset(guardCenter.x + nx * guardHalf, guardCenter.y + ny * guardHalf),
+              strokeWidth = (0.025f * pixelsPerMeter).coerceAtLeast(2f),
+              cap = StrokeCap.Round,
+            )
+          }
         }
       }
     }
