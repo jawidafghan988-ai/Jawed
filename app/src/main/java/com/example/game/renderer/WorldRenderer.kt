@@ -420,7 +420,7 @@ object WorldRenderer {
           dt = simDt,
           weapon = equipped,
           progress = if (engine.stateDuration > 0.0001f) engine.stateProgress else -1f,
-          gaitPhase = engine.gaitPhase,
+          gaitPhase = engine.interpGaitPhase(interpAlpha),
           impactIntensity = engine.landingImpactIntensity,
           wallContactDir = engine.wallContactDir,
         )
