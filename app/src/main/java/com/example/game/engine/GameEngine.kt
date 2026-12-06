@@ -2,6 +2,7 @@ package com.example.game.engine
 
 import com.example.game.audio.SfxType
 import com.example.game.audio.SoundEngine
+import com.example.game.camera.CameraController
 import com.example.game.combat.AttackDefinition
 import com.example.game.combat.AttackInstance
 import com.example.game.combat.AttackPhase
@@ -280,15 +281,16 @@ class GameEngine(
   val currentAttackPhase: AttackPhase?
     get() = activePlayerAttack?.definition?.phaseAtProgress(stateProgress)
 
-  // Camera state
-  var camX = 2f
-  var camY = 2.4f
-  var camZoom = 1.0f
-  private var camVelX = 0f
-  private var camVelY = 0f
-  private var camZoomVel = 0f
-  private var camLeadOffset = 1.8f
-  var camShake = 0f
+  // Professional Camera Controller (decoupled from physics simulation)
+  val camera = CameraController()
+  val camX: Float get() = camera.camX
+  val camY: Float get() = camera.camY
+  val camZoom: Float get() = camera.camZoom
+  var camShake: Float
+    get() = camera.shakeTrauma
+    set(value) {
+      camera.shakeTrauma = value
+    }
 
   // Notices
   private var checkpointNotice: String? = null
@@ -430,14 +432,6 @@ class GameEngine(
     activePlayerAttack = null
     combatBuffer.clear()
     isDead = false
-    camLeadOffset = if (facingRight) 1.75f else -1.75f
-    camX = px + camLeadOffset
-    camY = py + 1.15f
-    camZoom = 1.0f
-    camVelX = 0f
-    camVelY = 0f
-    camZoomVel = 0f
-    camShake = 0f
     particles.clear()
     motionTrails.clear()
     callouts.clear()
@@ -476,6 +470,15 @@ class GameEngine(
       prevPy = py
       grounded = true
     }
+    camera.snapTo(
+      px = px,
+      py = py,
+      facingRight = facingRight,
+      minX = minX,
+      maxX = maxX,
+      deathY = deathY,
+      settings = saveData.settings,
+    )
   }
 
   fun cycleWeapon() {
@@ -702,53 +705,11 @@ class GameEngine(
     sound.play(SfxType.SWING)
   }
 
-  private fun isLowStance(state: PlayerState): Boolean =
-    state in
-      setOf(
-        PlayerState.SLIDE,
-        PlayerState.SLIDE_ATTACK,
-        PlayerState.CROUCH,
-        PlayerState.CRAWL,
-        PlayerState.DIVE_ROLL,
-        PlayerState.LANDING_ROLL,
-      )
-
   private fun isCommittedGroundOrCombatAction(state: PlayerState): Boolean =
-    state in
-      setOf(
-        PlayerState.VAULT,
-        PlayerState.VAULT_TWO_HAND,
-        PlayerState.SLIDE,
-        PlayerState.SLIDE_ATTACK,
-        PlayerState.DODGE,
-        PlayerState.DIVE_ROLL,
-        PlayerState.LANDING_ROLL,
-        PlayerState.PRECISION_LAND,
-        PlayerState.HARD_RECOVERY,
-        PlayerState.DECEL_STOP,
-        PlayerState.PIVOT_TURN,
-        PlayerState.ATTACK_1,
-        PlayerState.ATTACK_2,
-        PlayerState.ATTACK_3,
-        PlayerState.HEAVY_ATTACK,
-        PlayerState.AIR_KICK,
-        PlayerState.ENERGY_SHOT,
-        PlayerState.THROW_GRENADE,
-        PlayerState.HIT_REACTION,
-        PlayerState.PARRY,
-      )
+    state in COMMITTED_ACTION_STATES
 
   private fun isAerialTimedState(state: PlayerState): Boolean =
-    state in
-      setOf(
-        PlayerState.FRONT_FLIP,
-        PlayerState.BACK_FLIP,
-        PlayerState.SIDE_FLIP,
-        PlayerState.AERIAL_TWIST,
-        PlayerState.LONG_JUMP,
-        PlayerState.HIGH_JUMP,
-        PlayerState.WALL_JUMP,
-      )
+    state in AERIAL_TIMED_STATES
 
   private fun addPlayerTrail(alpha: Float = 0.45f, colorHex: Long = saveData.equippedWeapon.trailHex) {
     motionTrails.add(
@@ -777,7 +738,7 @@ class GameEngine(
     val sens = saveData.settings.controlSensitivity
 
     val regenRate = if (playerState == PlayerState.BLOCK) 8f else 24f * diff.playerRecoveryMult
-    if (playerState !in setOf(PlayerState.SPRINT, PlayerState.SLIDE, PlayerState.HEAVY_ATTACK, PlayerState.DODGE, PlayerState.DIVE_ROLL, PlayerState.ATTACK_1, PlayerState.ATTACK_2, PlayerState.ATTACK_3)) {
+    if (playerState !in STAMINA_NO_REGEN_STATES) {
       stamina = (stamina + regenRate * dt).coerceAtMost(maxStamina)
     }
 
@@ -785,11 +746,11 @@ class GameEngine(
     val speedMult = 1f + upg.speedLevel * 0.08f
     val jumpMult = 1f + upg.jumpLevel * 0.06f
     val overheadBlocked = isOverheadBlocked()
-    val inHitLock = playerState in setOf(PlayerState.HIT_REACTION, PlayerState.DEATH, PlayerState.KNOCKDOWN)
+    val inHitLock = playerState in HIT_LOCK_STATES
 
     // Weapon action button: fire Energy Bolt if Energy Weapon is equipped & has ammo, else cycle weapon
     if (!inHitLock &&
-      playerState !in setOf(PlayerState.LEDGE_GRAB, PlayerState.LEDGE_CLIMB, PlayerState.CLIMBING) &&
+      playerState !in TRAVERSAL_LOCK_STATES &&
       combatBuffer.consume(BufferedAction.WEAPON_ACTION)
     ) {
       if (saveData.equippedWeapon.isRangedCapable && energyAmmo > 0 && stamina >= 10f) {
@@ -818,7 +779,7 @@ class GameEngine(
     if (!inHitLock &&
       throwableAmmo > 0 &&
       stamina >= 8f &&
-      playerState !in setOf(PlayerState.LEDGE_GRAB, PlayerState.LEDGE_CLIMB, PlayerState.CLIMBING) &&
+      playerState !in TRAVERSAL_LOCK_STATES &&
       combatBuffer.consume(BufferedAction.THROW)
     ) {
       throwableAmmo--
@@ -920,7 +881,7 @@ class GameEngine(
       }
     } else if (ladder != null && (input.joystickY < -0.45f || input.interactPressed) &&
       playerState !in ATTACK_STATES &&
-      playerState !in setOf(PlayerState.DODGE, PlayerState.DIVE_ROLL)
+      playerState !in DODGE_STATES
     ) {
       enterPlayerState(PlayerState.CLIMBING, duration = 0f)
       vx = 0f
@@ -937,7 +898,7 @@ class GameEngine(
 
     // Dodge / Dive Roll (explicit 8-frame I-frames, never全-animation invuln)
     if (stamina >= 16f && !inHitLock &&
-      playerState !in setOf(PlayerState.DODGE, PlayerState.DIVE_ROLL) &&
+      playerState !in DODGE_STATES &&
       combatBuffer.consume(BufferedAction.DODGE)
     ) {
       stamina -= 16f
@@ -994,7 +955,7 @@ class GameEngine(
         startPlayerMeleeAttack(PlayerState.HEAVY_ATTACK, 0)
       }
     } else if (!inAttack && !overheadBlocked && !inHitLock &&
-      playerState !in setOf(PlayerState.DODGE, PlayerState.DIVE_ROLL, PlayerState.VAULT, PlayerState.VAULT_TWO_HAND)
+      playerState !in DODGE_OR_VAULT_STATES
     ) {
       if (combatBuffer.hasPending(BufferedAction.LIGHT_ATTACK)) {
         if (!grounded) {
@@ -1164,7 +1125,7 @@ class GameEngine(
     // Horizontal Locomotion with momentum pivot turn & deceleration stop
     val canGroundLocomote =
       !lockedState &&
-        playerState !in setOf(PlayerState.BLOCK, PlayerState.CROUCH, PlayerState.CRAWL)
+        playerState !in GROUND_LOCO_BLOCKED_STATES
     if (canGroundLocomote) {
       if (grounded && abs(moveDir) > 0.25f && moveDir * vx < -0.5f && abs(vx) > 5.0f) {
         facingRight = moveDir > 0f
@@ -1258,7 +1219,7 @@ class GameEngine(
         score += 55
         sound.play(SfxType.JUMP)
         addCallout(px, py + 2.0f, "BACKFLIP +55", 0xFF22D3EE)
-      } else if (coyoteTimer > 0f && playerState !in setOf(PlayerState.HARD_RECOVERY, PlayerState.DODGE, PlayerState.DIVE_ROLL)) {
+      } else if (coyoteTimer > 0f && playerState !in GROUND_JUMP_BLOCKED_STATES) {
         input.jumpBufferedTimer = 0f
         coyoteTimer = 0f
         grounded = false
@@ -1305,7 +1266,7 @@ class GameEngine(
       val jumpCutActive =
         !input.jumpHeld &&
           vy > 2.2f &&
-          (isAerialTimedState(playerState) || playerState in setOf(PlayerState.JUMP, PlayerState.RISING, PlayerState.AIR_KICK))
+          (isAerialTimedState(playerState) || playerState in JUMP_CUT_EXTRA_STATES)
       val gravMult =
         when {
           jumpCutActive -> PhysicsConfig.JUMP_CUT_GRAVITY_MULT
@@ -1350,7 +1311,7 @@ class GameEngine(
     val impactVy = res.impactVy
 
     // Automatic Ledge Grab check while airborne
-    if (!grounded && vy < 1.5f && playerState !in setOf(PlayerState.LEDGE_GRAB, PlayerState.LEDGE_CLIMB, PlayerState.WALL_RUN, PlayerState.HIT_REACTION)) {
+    if (!grounded && vy < 1.5f && playerState !in LEDGE_GRAB_BLOCKED_STATES) {
       checkLedgeGrab(moveDir)
     }
 
@@ -1363,9 +1324,7 @@ class GameEngine(
         vx *= 0.2f
         sound.play(SfxType.LAND)
         spawnDust(px, py, 12)
-        if (!saveData.settings.reducedScreenShake) {
-          camShake = maxOf(camShake, 0.22f * saveData.settings.cameraShakeIntensity)
-        }
+        camera.addShake(0.22f, saveData.settings)
       } else if (impactVy < -9.4f || (impactVy < -7.5f && cushionInput)) {
         enterPlayerState(PlayerState.LANDING_ROLL, duration = 0.30f + landingImpactIntensity * 0.10f)
         parkourScore += 40
@@ -1407,22 +1366,15 @@ class GameEngine(
 
     val stillLocked =
       isCommittedGroundOrCombatAction(playerState) ||
-        playerState in setOf(
-          PlayerState.BLOCK,
-          PlayerState.CROUCH,
-          PlayerState.CRAWL,
-          PlayerState.LEDGE_GRAB,
-          PlayerState.LEDGE_CLIMB,
-          PlayerState.CLIMBING,
-        )
+        playerState in STILL_LOCKED_EXTRA_STATES
     if (!stillLocked) {
       if (!grounded) {
         val nextAir =
           when {
             wallContactDir != 0 -> PlayerState.WALL_RUN
-            playerState in setOf(PlayerState.FRONT_FLIP, PlayerState.BACK_FLIP, PlayerState.SIDE_FLIP, PlayerState.AERIAL_TWIST) &&
+            playerState in FLIP_AIR_STATES &&
               (stateTimer > 0f || (stateDuration == 0f && vy > -2f)) -> playerState
-            playerState in setOf(PlayerState.HIGH_JUMP, PlayerState.LONG_JUMP, PlayerState.WALL_JUMP) &&
+            playerState in APEX_AIR_STATES &&
               (stateTimer > 0f || vy > 0.6f) -> playerState
             vy > 0.6f -> PlayerState.RISING
             else -> PlayerState.FALLING
@@ -1449,7 +1401,7 @@ class GameEngine(
     }
 
     // Distance-locked gait phase
-    if (grounded && playerState in setOf(PlayerState.WALK, PlayerState.RUN, PlayerState.SPRINT, PlayerState.CRAWL)) {
+    if (grounded && playerState in GAIT_ACTIVE_STATES) {
       val speed = abs(vx)
       val strideLen = if (playerState == PlayerState.CRAWL) 1.05f else (1.85f + speed * 0.20f)
       val prevPhase = gaitPhase
@@ -1530,7 +1482,7 @@ class GameEngine(
               !inst.definition.isHeavy &&
               e.dodgeCooldown <= 0f &&
               e.grounded &&
-              e.aiState in setOf(EnemyAIState.CHASE, EnemyAIState.STRAFE, EnemyAIState.FLANK)
+              e.aiState in ENEMY_DODGE_ELIGIBLE_STATES
           if (dodgeEligible && rng.nextFloat() < 0.24f) {
             combatDirector.setEnemyState(e, EnemyAIState.DODGE, 0.28f)
             e.dodgeCooldown = 2.5f
@@ -1563,9 +1515,7 @@ class GameEngine(
         val tier = inst.definition.hitStopTier
         hitStopTimer = maxOf(hitStopTimer, tier.durationSeconds)
         if (inst.definition.isHeavy) triggerHaptic()
-        if (!saveData.settings.reducedScreenShake) {
-          camShake = maxOf(camShake, (if (inst.definition.isHeavy) 0.28f else 0.12f) * saveData.settings.cameraShakeIntensity)
-        }
+        camera.addShake(if (inst.definition.isHeavy) 0.28f else 0.12f, saveData.settings)
       }
     }
 
@@ -1775,6 +1725,7 @@ class GameEngine(
             enterPlayerState(PlayerState.PARRY, duration = 0.22f)
             sound.play(SfxType.PARRY)
             triggerHaptic()
+            camera.addShake(0.10f, saveData.settings)
             score += 120
             addCallout(px, py + 2.1f, "DEFLECT! +120", 0xFF22D3EE)
             spawnSparks(pr.x, pr.y, 10, 0xFF22D3EE)
@@ -1877,17 +1828,7 @@ class GameEngine(
     }
 
     if (e.hp <= 0f) {
-      e.hp = 0f
-      combatDirector.setEnemyState(e, EnemyAIState.DEFEATED, 1.2f)
-      score += if (e.type.isBoss) 900 else 150
-      if (e.type.isBoss) {
-        bossDefeated = true
-        triggerHaptic()
-        addCallout(e.x, e.y + 2.5f, "${currentChapterMeta.bossTitle} DEFEATED!", 0xFF10B981)
-        sound.play(SfxType.VICTORY)
-      } else {
-        sound.play(SfxType.HIT_HEAVY)
-      }
+      handleEnemyDefeated(e)
     } else {
       val poiseBroke = e.poise <= 0f || guardBroken
       if (!e.type.isBoss && def.causesKnockdown && (poiseBroke || def.isHeavy)) {
@@ -1921,7 +1862,7 @@ class GameEngine(
     sound.play(SfxType.HIT_HEAVY)
     triggerHaptic()
     spawnSparks(cx, cy, 24, 0xFFF97316)
-    if (!saveData.settings.reducedScreenShake) camShake = maxOf(camShake, 0.45f * saveData.settings.cameraShakeIntensity)
+    camera.addShake(0.45f, saveData.settings)
     val blastDef = AttackRegistry.forPlayer(PlayerState.HEAVY_ATTACK, saveData.equippedWeapon)
     val blastId = CombatSystem.allocateAttackId()
     for (e in enemies) {
@@ -1946,6 +1887,105 @@ class GameEngine(
     }
   }
 
+  private fun handleEnemyDefeated(e: Enemy) {
+    e.hp = 0f
+    combatDirector.setEnemyState(e, EnemyAIState.DEFEATED, 1.2f)
+    score += if (e.type.isBoss) 900 else 150
+    if (e.type.isBoss) {
+      bossDefeated = true
+      triggerHaptic()
+      addCallout(e.x, e.y + 2.5f, "${currentChapterMeta.bossTitle} DEFEATED!", 0xFF10B981)
+      sound.play(SfxType.VICTORY)
+    } else {
+      sound.play(SfxType.HIT_HEAVY)
+    }
+  }
+
+  private val combatDirectorCallbacks =
+    object : CombatDirectorCallbacks {
+      override fun onEnemyAlertSound() {
+        sound.play(SfxType.ENEMY_ALERT)
+      }
+
+      override fun onEnemySwingSound() {
+        sound.play(SfxType.SWING)
+      }
+
+      override fun onEnemyRangedFire(enemy: Enemy) {
+        val fireDir = if (enemy.facingRight) 1f else -1f
+        projectiles.add(
+          Projectile(
+            x = enemy.x + fireDir * 0.65f,
+            y = enemy.y + 1.15f,
+            vx = fireDir * 12.2f,
+            vy = 0f,
+            damage = enemy.type.attackDamage * saveData.settings.difficulty.enemyDamageMult,
+            colorHex = enemy.type.accentHex,
+            life = 1.4f,
+            fromPlayer = false,
+          )
+        )
+        sound.play(SfxType.ENERGY_SHOT)
+      }
+
+      override fun onEnemyBossShockwave(enemy: Enemy, damage: Float, knockDir: Float) {
+        sound.play(SfxType.HIT_HEAVY)
+        spawnSparks(enemy.x, enemy.y + 0.15f, 20, 0xFFE11D48)
+        camera.addShake(0.42f, saveData.settings)
+        if (abs(px - enemy.x) < 4.8f && abs(py - enemy.y) < 1.25f) {
+          val dodgeEvade = CombatSystem.isDodgeIFrameActive(playerState, stateDuration - stateTimer) || invulnTimer > 0f
+          if (!dodgeEvade) {
+            damagePlayer(damage, knockDir, impulse = 420f)
+          } else {
+            addCallout(px, py + 2.0f, "EVADED!", 0xFF22D3EE)
+          }
+        }
+      }
+
+      override fun onEnemyMeleeActiveCheck(enemy: Enemy, def: EnemyAttackDefinition) {
+        if (!CombatSystem.isTargetInFront(enemy.x, enemy.facingRight, px, backAllowance = 0.25f)) return
+        if (CombatSystem.isBlockedBySolidGeometry(enemy.x, enemy.y + 1.1f, px, py + 1.0f, platforms)) return
+
+        val enemyPose = StickmanRig.poseForEnemy(enemy)
+        val strikeSeg = CombatSystem.computeEnemyStrikeSegment(enemy, enemyPose, def)
+        val playerPose =
+          StickmanRig.poseForPlayer(
+            playerState,
+            animTime,
+            vx,
+            vy,
+            saveData.equippedWeapon,
+            stateProgress,
+            gaitPhase,
+            landingImpactIntensity,
+            wallContactDir,
+          )
+        val pHurtboxes = CombatSystem.playerHurtboxes(px, py, facingRight, playerPose, saveData.equippedWeapon)
+        val distFallback = abs(px - enemy.x) <= def.reach + 0.18f && abs(py - enemy.y) < 1.45f
+        if (distFallback || CombatSystem.doesSweptStrikeHitHurtboxes(strikeSeg, null, pHurtboxes)) {
+          enemy.hasDealtHitThisSwing = true
+          resolveEnemyHitOnPlayer(enemy, def)
+        }
+      }
+
+      override fun onEnemyCallout(x: Float, y: Float, text: String, colorHex: Long) {
+        addCallout(x, y, text, colorHex)
+      }
+
+      override fun onEnemyWallSlam(enemy: Enemy, impactSpeed: Float) {
+        val slamDmg = PhysicsConfig.WALL_SLAM_BONUS_DAMAGE
+        enemy.hp = (enemy.hp - slamDmg).coerceAtLeast(0f)
+        enemy.hitFlashTimer = 0.16f
+        spawnSparks(enemy.x, enemy.y + 1.0f, 10, 0xFFF59E0B)
+        addCallout(enemy.x, enemy.y + 2.1f, "WALL SLAM -${slamDmg.toInt()}", 0xFFF59E0B)
+        if (enemy.hp <= 0f) {
+          handleEnemyDefeated(enemy)
+        } else {
+          combatDirector.setEnemyState(enemy, EnemyAIState.STUNNED, maxOf(enemy.stateTimer, 0.70f))
+        }
+      }
+    }
+
   private fun updateEnemies(dt: Float) {
     combatDirector.stepEnemies(
       enemies = enemies,
@@ -1962,92 +2002,7 @@ class GameEngine(
       obstacles = obstacles,
       dt = dt,
       rng = rng,
-      callbacks =
-        object : CombatDirectorCallbacks {
-          override fun onEnemyAlertSound() {
-            sound.play(SfxType.ENEMY_ALERT)
-          }
-
-          override fun onEnemySwingSound() {
-            sound.play(SfxType.SWING)
-          }
-
-          override fun onEnemyRangedFire(enemy: Enemy) {
-            val fireDir = if (enemy.facingRight) 1f else -1f
-            projectiles.add(
-              Projectile(
-                x = enemy.x + fireDir * 0.65f,
-                y = enemy.y + 1.15f,
-                vx = fireDir * 12.2f,
-                vy = 0f,
-                damage = enemy.type.attackDamage * saveData.settings.difficulty.enemyDamageMult,
-                colorHex = enemy.type.accentHex,
-                life = 1.4f,
-                fromPlayer = false,
-              )
-            )
-            sound.play(SfxType.ENERGY_SHOT)
-          }
-
-          override fun onEnemyBossShockwave(enemy: Enemy, damage: Float, knockDir: Float) {
-            sound.play(SfxType.HIT_HEAVY)
-            spawnSparks(enemy.x, enemy.y + 0.15f, 20, 0xFFE11D48)
-            if (!saveData.settings.reducedScreenShake) {
-              camShake = maxOf(camShake, 0.42f * saveData.settings.cameraShakeIntensity)
-            }
-            if (abs(px - enemy.x) < 4.8f && abs(py - enemy.y) < 1.25f) {
-              val dodgeEvade = CombatSystem.isDodgeIFrameActive(playerState, stateDuration - stateTimer) || invulnTimer > 0f
-              if (!dodgeEvade) {
-                damagePlayer(damage, knockDir, impulse = 420f)
-              } else {
-                addCallout(px, py + 2.0f, "EVADED!", 0xFF22D3EE)
-              }
-            }
-          }
-
-          override fun onEnemyMeleeActiveCheck(enemy: Enemy, def: EnemyAttackDefinition) {
-            if (!CombatSystem.isTargetInFront(enemy.x, enemy.facingRight, px, backAllowance = 0.25f)) return
-            if (CombatSystem.isBlockedBySolidGeometry(enemy.x, enemy.y + 1.1f, px, py + 1.0f, platforms)) return
-
-            val enemyPose = StickmanRig.poseForEnemy(enemy)
-            val strikeSeg = CombatSystem.computeEnemyStrikeSegment(enemy, enemyPose, def)
-            val playerPose =
-              StickmanRig.poseForPlayer(
-                playerState,
-                animTime,
-                vx,
-                vy,
-                saveData.equippedWeapon,
-                stateProgress,
-                gaitPhase,
-                landingImpactIntensity,
-                wallContactDir,
-              )
-            val pHurtboxes = CombatSystem.playerHurtboxes(px, py, facingRight, playerPose, saveData.equippedWeapon)
-            val distFallback = abs(px - enemy.x) <= def.reach + 0.18f && abs(py - enemy.y) < 1.45f
-            if (distFallback || CombatSystem.doesSweptStrikeHitHurtboxes(strikeSeg, null, pHurtboxes)) {
-              enemy.hasDealtHitThisSwing = true
-              resolveEnemyHitOnPlayer(enemy, def)
-            }
-          }
-
-          override fun onEnemyCallout(x: Float, y: Float, text: String, colorHex: Long) {
-            addCallout(x, y, text, colorHex)
-          }
-
-          override fun onEnemyWallSlam(enemy: Enemy, impactSpeed: Float) {
-            val slamDmg = PhysicsConfig.WALL_SLAM_BONUS_DAMAGE
-            enemy.hp = (enemy.hp - slamDmg).coerceAtLeast(0f)
-            enemy.hitFlashTimer = 0.16f
-            spawnSparks(enemy.x, enemy.y + 1.0f, 10, 0xFFF59E0B)
-            addCallout(enemy.x, enemy.y + 2.1f, "WALL SLAM -${slamDmg.toInt()}", 0xFFF59E0B)
-            if (enemy.hp <= 0f) {
-              combatDirector.setEnemyState(enemy, EnemyAIState.DEFEATED, 1.2f)
-            } else {
-              combatDirector.setEnemyState(enemy, EnemyAIState.STUNNED, maxOf(enemy.stateTimer, 0.70f))
-            }
-          }
-        },
+      callbacks = combatDirectorCallbacks,
     )
   }
 
@@ -2071,6 +2026,7 @@ class GameEngine(
       comboResetTimer = 3.0f
       sound.play(SfxType.PARRY)
       triggerHaptic()
+      camera.addShake(0.16f, saveData.settings)
       spawnSparks(px + knockDir * 0.4f, py + 1.2f, 14, 0xFF22D3EE)
       addCallout(px, py + 2.2f, "PARRY! +150", 0xFF22D3EE)
       hitStopTimer = HitStopTier.HEAVY.durationSeconds
@@ -2112,7 +2068,7 @@ class GameEngine(
     triggerHaptic()
     spawnSparks(px, py + 1.0f, 10, 0xFFF43F5E)
     addCallout(px, py + 1.9f, "-${mitigated.toInt()}", 0xFFF43F5E)
-    if (!saveData.settings.reducedScreenShake) camShake = maxOf(camShake, 0.30f * saveData.settings.cameraShakeIntensity)
+    camera.addShake(0.30f, saveData.settings)
 
     if (hp <= 0f) {
       triggerDeath()
@@ -2241,86 +2197,22 @@ class GameEngine(
     }
   }
 
-  private fun smoothDamp(
-    current: Float,
-    target: Float,
-    currentVelocity: Float,
-    smoothTime: Float,
-    dt: Float,
-  ): Pair<Float, Float> {
-    val st = smoothTime.coerceAtLeast(0.01f)
-    val omega = 2f / st
-    val x = omega * dt
-    val expFactor = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x)
-    val change = current - target
-    val temp = (currentVelocity + omega * change) * dt
-    val nextVelocity = (currentVelocity - omega * temp) * expFactor
-    val nextPos = target + (change + temp) * expFactor
-    return nextPos to nextVelocity
-  }
-
   private fun updateCamera(dt: Float) {
-    val camSens = saveData.settings.cameraSensitivity.coerceIn(0.6f, 1.5f)
-    val activeBoss = enemies.firstOrNull { it.type.isBoss && it.aiState != EnemyAIState.DEFEATED && abs(px - it.x) < 15.5f }
-
-    val desiredLead =
-      when {
-        abs(vx) > 0.8f -> (if (vx > 0f) 1.65f else -1.65f) + vx * 0.14f
-        else -> if (facingRight) 1.35f else -1.35f
-      }
-    camLeadOffset += (desiredLead - camLeadOffset) * minOf(1f, dt * 4.5f * camSens)
-
-    val rawTargetX =
-      if (activeBoss != null) {
-        val midX = (px + activeBoss.x) * 0.5f
-        val playerLeadX = px + camLeadOffset * 0.65f
-        playerLeadX * 0.55f + midX * 0.45f
-      } else {
-        px + camLeadOffset
-      }
-    val targetX = rawTargetX.coerceIn(minX + 3.8f, maxX - 3.8f)
-
-    val stanceOffsetY =
-      when (playerState) {
-        PlayerState.CROUCH, PlayerState.CRAWL, PlayerState.SLIDE, PlayerState.SLIDE_ATTACK, PlayerState.DIVE_ROLL -> -0.22f
-        else -> 0f
-      }
-    val predictiveVy = (vy * 0.045f).coerceIn(-0.42f, 0.55f)
-    val targetY = py + 1.15f + stanceOffsetY + predictiveVy
-
-    val isAcrobaticAir =
-      !grounded &&
-        (playerState in
-          setOf(
-            PlayerState.HIGH_JUMP,
-            PlayerState.LONG_JUMP,
-            PlayerState.FRONT_FLIP,
-            PlayerState.BACK_FLIP,
-            PlayerState.SIDE_FLIP,
-            PlayerState.AERIAL_TWIST,
-          ) || py > 3.2f || vy > 5.5f)
-    val targetZoom =
-      when {
-        activeBoss != null -> 0.86f
-        isAcrobaticAir -> 0.89f
-        playerState == PlayerState.WALL_RUN -> 0.94f
-        playerState == PlayerState.SPRINT -> 0.98f
-        else -> 1.03f
-      }
-
-    val smoothXTime = (0.14f / camSens).coerceIn(0.08f, 0.24f)
-    val smoothYTime = (0.18f / camSens).coerceIn(0.10f, 0.28f)
-    val (nx, nvx) = smoothDamp(camX, targetX, camVelX, smoothXTime, dt)
-    val (ny, nvy) = smoothDamp(camY, targetY, camVelY, smoothYTime, dt)
-    val (nz, nvz) = smoothDamp(camZoom, targetZoom, camZoomVel, 0.26f, dt)
-
-    camX = nx
-    camVelX = nvx
-    camY = ny
-    camVelY = nvy
-    camZoom = nz.coerceIn(0.80f, 1.12f)
-    camZoomVel = nvz
-    camShake = (camShake - dt * 1.9f).coerceAtLeast(0f)
+    camera.update(
+      dt = dt,
+      px = px,
+      py = py,
+      vx = vx,
+      vy = vy,
+      facingRight = facingRight,
+      grounded = grounded,
+      playerState = playerState,
+      enemies = enemies,
+      minX = minX,
+      maxX = maxX,
+      deathY = deathY,
+      settings = saveData.settings,
+    )
   }
 
   private fun spawnDust(x: Float, y: Float, count: Int) {
@@ -2564,5 +2456,100 @@ class GameEngine(
 
     private val ATTACK_OR_SHOT_STATES =
       ATTACK_STATES + setOf(PlayerState.ENERGY_SHOT, PlayerState.THROW_GRENADE)
+
+    private val COMMITTED_ACTION_STATES =
+      setOf(
+        PlayerState.VAULT,
+        PlayerState.VAULT_TWO_HAND,
+        PlayerState.SLIDE,
+        PlayerState.SLIDE_ATTACK,
+        PlayerState.DODGE,
+        PlayerState.DIVE_ROLL,
+        PlayerState.LANDING_ROLL,
+        PlayerState.PRECISION_LAND,
+        PlayerState.HARD_RECOVERY,
+        PlayerState.DECEL_STOP,
+        PlayerState.PIVOT_TURN,
+        PlayerState.ATTACK_1,
+        PlayerState.ATTACK_2,
+        PlayerState.ATTACK_3,
+        PlayerState.HEAVY_ATTACK,
+        PlayerState.AIR_KICK,
+        PlayerState.ENERGY_SHOT,
+        PlayerState.THROW_GRENADE,
+        PlayerState.HIT_REACTION,
+        PlayerState.PARRY,
+      )
+
+    private val AERIAL_TIMED_STATES =
+      setOf(
+        PlayerState.FRONT_FLIP,
+        PlayerState.BACK_FLIP,
+        PlayerState.SIDE_FLIP,
+        PlayerState.AERIAL_TWIST,
+        PlayerState.LONG_JUMP,
+        PlayerState.HIGH_JUMP,
+        PlayerState.WALL_JUMP,
+      )
+
+    private val STAMINA_NO_REGEN_STATES =
+      setOf(
+        PlayerState.SPRINT,
+        PlayerState.SLIDE,
+        PlayerState.SLIDE_ATTACK,
+        PlayerState.HEAVY_ATTACK,
+        PlayerState.DODGE,
+        PlayerState.DIVE_ROLL,
+        PlayerState.ATTACK_1,
+        PlayerState.ATTACK_2,
+        PlayerState.ATTACK_3,
+        PlayerState.AIR_KICK,
+      )
+
+    private val HIT_LOCK_STATES =
+      setOf(PlayerState.HIT_REACTION, PlayerState.DEATH, PlayerState.KNOCKDOWN)
+
+    private val TRAVERSAL_LOCK_STATES =
+      setOf(PlayerState.LEDGE_GRAB, PlayerState.LEDGE_CLIMB, PlayerState.CLIMBING)
+
+    private val DODGE_STATES =
+      setOf(PlayerState.DODGE, PlayerState.DIVE_ROLL)
+
+    private val DODGE_OR_VAULT_STATES =
+      setOf(PlayerState.DODGE, PlayerState.DIVE_ROLL, PlayerState.VAULT, PlayerState.VAULT_TWO_HAND)
+
+    private val GROUND_LOCO_BLOCKED_STATES =
+      setOf(PlayerState.BLOCK, PlayerState.CROUCH, PlayerState.CRAWL)
+
+    private val GROUND_JUMP_BLOCKED_STATES =
+      setOf(PlayerState.HARD_RECOVERY, PlayerState.DODGE, PlayerState.DIVE_ROLL)
+
+    private val JUMP_CUT_EXTRA_STATES =
+      setOf(PlayerState.JUMP, PlayerState.RISING, PlayerState.AIR_KICK)
+
+    private val LEDGE_GRAB_BLOCKED_STATES =
+      setOf(PlayerState.LEDGE_GRAB, PlayerState.LEDGE_CLIMB, PlayerState.WALL_RUN, PlayerState.HIT_REACTION)
+
+    private val STILL_LOCKED_EXTRA_STATES =
+      setOf(
+        PlayerState.BLOCK,
+        PlayerState.CROUCH,
+        PlayerState.CRAWL,
+        PlayerState.LEDGE_GRAB,
+        PlayerState.LEDGE_CLIMB,
+        PlayerState.CLIMBING,
+      )
+
+    private val FLIP_AIR_STATES =
+      setOf(PlayerState.FRONT_FLIP, PlayerState.BACK_FLIP, PlayerState.SIDE_FLIP, PlayerState.AERIAL_TWIST)
+
+    private val APEX_AIR_STATES =
+      setOf(PlayerState.HIGH_JUMP, PlayerState.LONG_JUMP, PlayerState.WALL_JUMP)
+
+    private val GAIT_ACTIVE_STATES =
+      setOf(PlayerState.WALK, PlayerState.RUN, PlayerState.SPRINT, PlayerState.CRAWL)
+
+    private val ENEMY_DODGE_ELIGIBLE_STATES =
+      setOf(EnemyAIState.CHASE, EnemyAIState.STRAFE, EnemyAIState.FLANK)
   }
 }

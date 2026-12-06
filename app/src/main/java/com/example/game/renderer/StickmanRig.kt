@@ -186,6 +186,13 @@ object StickmanRig {
       PlayerState.DIVE_ROLL,
     )
 
+  private val enemyCombatFootworkStates =
+    setOf(
+      EnemyAIState.STRAFE,
+      EnemyAIState.FLANK,
+      EnemyAIState.RETREAT,
+    )
+
   fun clearPoseCache() {
     poseCache.clear()
   }
@@ -1527,7 +1534,7 @@ object StickmanRig {
       }
       EnemyAIState.CHASE, EnemyAIState.APPROACH, EnemyAIState.PATROL, EnemyAIState.INVESTIGATE, EnemyAIState.STRAFE, EnemyAIState.FLANK, EnemyAIState.RETREAT -> {
         val speedAbs = abs(e.vx)
-        val isCombatFootwork = e.aiState in setOf(EnemyAIState.STRAFE, EnemyAIState.FLANK, EnemyAIState.RETREAT)
+        val isCombatFootwork = e.aiState in enemyCombatFootworkStates
         val speedNorm = (speedAbs / 5.0f).coerceIn(0.22f, 1.0f)
         val freq = if (e.aiState == EnemyAIState.CHASE || e.aiState == EnemyAIState.FLANK) 9.8f else if (isCombatFootwork) 7.4f else 5.5f
         val phase = t * freq

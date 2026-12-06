@@ -332,4 +332,96 @@ class PhysicsEngineTest {
     assertTrue("Debug snapshot should include skeletal hurtboxes", snap.hurtboxes.isNotEmpty())
     assertTrue("Debug snapshot should include telemetry lines", snap.statusLines.isNotEmpty())
   }
+
+  @Test
+  fun `17 pause freezes simulation across dt spikes and resumes cleanly`() {
+    clearToFlatArena()
+    engine.input.moveRight = true
+    stepFixed(15)
+    val pausedX = engine.px
+    val pausedY = engine.py
+    val pausedVx = engine.vx
+    val pausedTime = engine.elapsedSeconds
+
+    engine.isPaused = true
+    repeat(10) { engine.step(0.5f) } // huge dt spikes while paused
+    assertEquals(pausedX, engine.px, 0.0001f)
+    assertEquals(pausedY, engine.py, 0.0001f)
+    assertEquals(pausedVx, engine.vx, 0.0001f)
+    assertEquals(pausedTime, engine.elapsedSeconds, 0.0001f)
+
+    engine.isPaused = false
+    engine.step(PhysicsConfig.FIXED_DT)
+    assertTrue("Simulation should resume moving cleanly after unpause", engine.px > pausedX)
+  }
+
+  @Test
+  fun `18 walk run and sprint obey calibrated speed caps and stamina drain`() {
+    clearToFlatArena()
+    // Walk analog stick magnitude (~0.35)
+    engine.input.joystickX = 0.35f
+    stepFixed(40)
+    assertTrue("Walk speed should stay near WALK_SPEED (${engine.vx})", engine.vx in 3.8f..4.5f)
+
+    // Sprint
+    val stamBefore = engine.stamina
+    engine.input.joystickX = 1.0f
+    engine.input.sprint = true
+    stepFixed(45)
+    assertTrue("Sprint speed should approach SPRINT_SPEED (${engine.vx})", engine.vx in 8.4f..9.5f)
+    assertEquals(PlayerState.SPRINT, engine.playerState)
+    assertTrue("Sprinting must consume stamina", engine.stamina < stamBefore)
+  }
+
+  @Test
+  fun `19 direction reversal during sprint triggers pivot turn before accelerating opposite`() {
+    clearToFlatArena()
+    engine.input.moveRight = true
+    engine.input.sprint = true
+    stepFixed(45)
+    assertTrue(engine.vx > 7.5f)
+
+    engine.input.moveRight = false
+    engine.input.moveLeft = true
+    stepFixed(2)
+    assertEquals("Reversing from high-speed sprint should trigger PIVOT_TURN", PlayerState.PIVOT_TURN, engine.playerState)
+    assertFalse("Facing direction must flip left immediately on pivot turn", engine.facingRight)
+
+    stepFixed(35)
+    assertTrue("After pivot turn completes, player accelerates smoothly to the left", engine.vx < -4.0f)
+  }
+
+  @Test
+  fun `20 double jump activates mid air after unlock and caps at one air jump per takeoff`() {
+    clearToFlatArena()
+    // Award a token and unlock double_jump
+    engine.collectibles.add(
+      com.example.game.model.Collectible(
+        id = "dj_tok",
+        x = engine.px,
+        y = engine.py + 0.6f,
+        kind = com.example.game.model.CollectibleKind.UPGRADE_TOKEN,
+        title = "Token",
+      )
+    )
+    stepFixed(1)
+    assertTrue(engine.purchaseUpgrade("double_jump"))
+
+    engine.input.triggerJump()
+    stepFixed(16)
+    engine.input.releaseJump()
+    val yBeforeDouble = engine.py
+    engine.input.triggerJump()
+    stepFixed(3)
+    assertEquals(PlayerState.AERIAL_TWIST, engine.playerState)
+    assertEquals(1, engine.airJumpsUsed)
+    stepFixed(12)
+    assertTrue("Double jump must boost altitude above pre-trigger height", engine.py > yBeforeDouble)
+
+    // Attempting a third mid-air jump should be ignored
+    engine.input.releaseJump()
+    engine.input.triggerJump()
+    stepFixed(2)
+    assertEquals("Air jumps per takeoff must stay capped at 1", 1, engine.airJumpsUsed)
+  }
 }

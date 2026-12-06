@@ -26,36 +26,35 @@ class CombatDirector {
 
   companion object {
     const val MAX_CONCURRENT_MELEE_ATTACKERS: Int = 2
+
+    private val ATTACK_EXECUTION_STATES =
+      setOf(EnemyAIState.ATTACK_WINDUP, EnemyAIState.ATTACK_ACTIVE, EnemyAIState.ATTACK_RECOVERY)
+    private val ENGAGEMENT_CANDIDATE_STATES =
+      setOf(EnemyAIState.CHASE, EnemyAIState.APPROACH, EnemyAIState.STRAFE, EnemyAIState.FLANK)
+    private val TOKEN_RELEASE_STATES =
+      setOf(EnemyAIState.PATROL, EnemyAIState.STUNNED, EnemyAIState.KNOCKDOWN)
+    private val NO_POISE_REGEN_STATES =
+      setOf(EnemyAIState.STUNNED, EnemyAIState.KNOCKDOWN, EnemyAIState.DEFEATED)
+    private val NO_GUARD_REGEN_STATES =
+      setOf(EnemyAIState.BLOCK, EnemyAIState.STUNNED, EnemyAIState.KNOCKDOWN, EnemyAIState.GET_UP)
+    private val PLAYER_WINDUP_STATES =
+      setOf(PlayerState.ATTACK_1, PlayerState.ATTACK_2, PlayerState.ATTACK_3, PlayerState.HEAVY_ATTACK)
+    private val WALL_SLAM_ELIGIBLE_STATES =
+      setOf(EnemyAIState.STUNNED, EnemyAIState.KNOCKDOWN)
   }
+
+  private val candidateBuffer = ArrayList<Enemy>(8)
 
   /**
    * Coordinates active attacker slots across engaged melee enemies so multiple enemies
    * flank, strafe, and pace their strikes rather than attacking simultaneously on the same frame.
    */
   fun assignAttackerTokens(enemies: List<Enemy>, playerX: Float, playerY: Float) {
-    val activeAttackers = enemies.count { e ->
-      e.aiState != EnemyAIState.DEFEATED &&
-        !e.type.isRanged &&
-        !e.type.isBoss &&
-        (e.hasAttackerToken ||
-          e.aiState in setOf(EnemyAIState.ATTACK_WINDUP, EnemyAIState.ATTACK_ACTIVE, EnemyAIState.ATTACK_RECOVERY))
-    }
+    var activeAttackers = 0
+    candidateBuffer.clear()
 
-    var remainingBudget = (MAX_CONCURRENT_MELEE_ATTACKERS - activeAttackers).coerceAtLeast(0)
-    val candidates = enemies
-      .filter { e ->
-        e.aiState != EnemyAIState.DEFEATED &&
-          !e.type.isRanged &&
-          !e.type.isBoss &&
-          !e.hasAttackerToken &&
-          abs(e.y - playerY) < 3.5f &&
-          abs(e.x - playerX) < 11f &&
-          e.aiState in setOf(EnemyAIState.CHASE, EnemyAIState.APPROACH, EnemyAIState.STRAFE, EnemyAIState.FLANK)
-      }
-      .sortedBy { abs(it.x - playerX) }
-
-    var flankToggle = 1
-    for (e in enemies) {
+    for (i in enemies.indices) {
+      val e = enemies[i]
       if (e.aiState == EnemyAIState.DEFEATED) {
         e.hasAttackerToken = false
         continue
@@ -64,18 +63,43 @@ class CombatDirector {
         e.hasAttackerToken = true
         continue
       }
-      if (abs(e.x - playerX) > 13f || e.aiState in setOf(EnemyAIState.PATROL, EnemyAIState.STUNNED, EnemyAIState.KNOCKDOWN)) {
+      if (!e.type.isRanged && (e.hasAttackerToken || e.aiState in ATTACK_EXECUTION_STATES)) {
+        activeAttackers++
+      }
+      if (abs(e.x - playerX) > 13f || e.aiState in TOKEN_RELEASE_STATES) {
         e.hasAttackerToken = false
       }
       if (!e.hasAttackerToken) {
         e.flankSide = if (e.x >= playerX) 1 else -1
-        flankToggle = -flankToggle
+      }
+      if (!e.type.isRanged &&
+        !e.hasAttackerToken &&
+        abs(e.y - playerY) < 3.5f &&
+        abs(e.x - playerX) < 11f &&
+        e.aiState in ENGAGEMENT_CANDIDATE_STATES
+      ) {
+        candidateBuffer.add(e)
       }
     }
 
-    for (cand in candidates) {
+    var remainingBudget = (MAX_CONCURRENT_MELEE_ATTACKERS - activeAttackers).coerceAtLeast(0)
+    if (remainingBudget == 0 || candidateBuffer.isEmpty()) return
+
+    // Sort small candidate list in-place by proximity to player
+    for (i in 1 until candidateBuffer.size) {
+      val key = candidateBuffer[i]
+      val keyDist = abs(key.x - playerX)
+      var j = i - 1
+      while (j >= 0 && abs(candidateBuffer[j].x - playerX) > keyDist) {
+        candidateBuffer[j + 1] = candidateBuffer[j]
+        j--
+      }
+      candidateBuffer[j + 1] = key
+    }
+
+    for (i in candidateBuffer.indices) {
       if (remainingBudget <= 0) break
-      cand.hasAttackerToken = true
+      candidateBuffer[i].hasAttackerToken = true
       remainingBudget--
     }
   }
@@ -115,10 +139,10 @@ class CombatDirector {
 
       if (e.poiseRegenDelay > 0f) {
         e.poiseRegenDelay = (e.poiseRegenDelay - dt).coerceAtLeast(0f)
-      } else if (e.poise < e.maxPoise && e.aiState !in setOf(EnemyAIState.STUNNED, EnemyAIState.KNOCKDOWN, EnemyAIState.DEFEATED)) {
+      } else if (e.poise < e.maxPoise && e.aiState !in NO_POISE_REGEN_STATES) {
         e.poise = (e.poise + 18f * dt).coerceAtMost(e.maxPoise)
       }
-      if (e.aiState !in setOf(EnemyAIState.BLOCK, EnemyAIState.STUNNED, EnemyAIState.KNOCKDOWN, EnemyAIState.GET_UP) && e.guardStability < 100f) {
+      if (e.aiState !in NO_GUARD_REGEN_STATES && e.guardStability < 100f) {
         e.guardStability = (e.guardStability + 22f * dt).coerceAtMost(100f)
       }
 
@@ -136,7 +160,7 @@ class CombatDirector {
           !CollisionSystem.isSegmentOccludedByWorld(e.x, e.y + 1.15f, playerX, playerY + 1.0f, platforms)
 
       val playerAttackingWindup =
-        playerState in setOf(PlayerState.ATTACK_1, PlayerState.ATTACK_2, PlayerState.ATTACK_3, PlayerState.HEAVY_ATTACK) &&
+        playerState in PLAYER_WINDUP_STATES &&
           playerStateProgress in 0.02f..0.48f
 
       when (e.aiState) {
@@ -496,7 +520,7 @@ class CombatDirector {
 
     // Wall-slam physics feedback when stunned/knocked enemy slams hard into a wall
     if (res.wallImpactVx >= PhysicsConfig.WALL_SLAM_SPEED_THRESHOLD &&
-      e.aiState in setOf(EnemyAIState.STUNNED, EnemyAIState.KNOCKDOWN) &&
+      e.aiState in WALL_SLAM_ELIGIBLE_STATES &&
       e.hp > 0f
     ) {
       callbacks.onEnemyWallSlam(e, res.wallImpactVx)

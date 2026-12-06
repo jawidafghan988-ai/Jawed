@@ -12,8 +12,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import com.example.game.camera.CameraConfig
 import com.example.game.combat.AttackPhase
 import com.example.game.combat.CombatSystem
+import com.example.game.combat.HitboxAnchorKind
 import com.example.game.engine.GameEngine
 import com.example.game.model.CollectibleKind
 import com.example.game.model.DebugBox
@@ -43,21 +45,34 @@ object WorldRenderer {
   private val beamPath = Path()
   private val slashPath = Path()
 
+  private val PLAYER_ATTACK_STATES =
+    setOf(
+      PlayerState.ATTACK_1,
+      PlayerState.ATTACK_2,
+      PlayerState.ATTACK_3,
+      PlayerState.HEAVY_ATTACK,
+      PlayerState.AIR_KICK,
+      PlayerState.SLIDE_ATTACK,
+    )
+
   fun render(scope: DrawScope, engine: GameEngine, timeSec: Float, dt: Float = 1f / 60f) {
     val w = scope.size.width
     val h = scope.size.height
     if (w <= 0f || h <= 0f) return
 
-    // Closer hero-focused 2.5D landscape framing (~35-39% character height), resolution-independent across all DPIs
-    val verticalSpan = (5.05f * engine.saveData.settings.cameraDistance.coerceIn(0.75f, 1.35f)).coerceIn(3.5f, 7.2f)
-    val ppm = ((h / verticalSpan) * engine.camZoom).coerceAtLeast(h * 0.08f)
-    val shakeX = if (engine.camShake > 0f) (sin(timeSec * 65f) * engine.camShake * ppm * 0.34f) else 0f
-    val shakeY = if (engine.camShake > 0f) (cos(timeSec * 58f) * engine.camShake * ppm * 0.25f) else 0f
+    engine.camera.setViewportAspectRatio(w / h)
+    val interpAlpha = engine.renderAlpha
+    val camX = engine.camera.renderCamX(interpAlpha)
+    val camY = engine.camera.renderCamY(interpAlpha)
+    val camZoom = engine.camera.renderCamZoom(interpAlpha)
+    val verticalSpan = engine.camera.verticalSpanMeters(engine.saveData.settings)
+    val ppm = ((h / verticalSpan) * camZoom).coerceAtLeast(h * 0.08f)
+    engine.camera.updateVisualShakeOffsetPx(timeSec, ppm, engine.isPaused)
+    val shakeX = engine.camera.shakeOffsetPxX
+    val shakeY = engine.camera.shakeOffsetPxY
 
-    val camX = engine.camX
-    val camY = engine.camY
     val screenCenterX = w * 0.50f + shakeX
-    val screenCenterY = h * 0.56f + shakeY
+    val screenCenterY = h * CameraConfig.SCREEN_CENTER_Y_RATIO + shakeY
 
     val horizonY = h * 0.34f
     fun project(wx: Float, wy: Float, wz: Float): Offset {
@@ -279,7 +294,6 @@ object WorldRenderer {
       }
 
       // 8. Dynamic Ground Shadows (Medium & High)
-      val interpAlpha = engine.renderAlpha
       val drawPx = engine.renderPx
       val drawPy = engine.renderPy
       val showShadows = engine.saveData.settings.graphicsQuality.shadowsEnabled
@@ -413,7 +427,7 @@ object WorldRenderer {
       val stateElapsed = (engine.stateDuration - engine.stateTimer).coerceAtLeast(0f)
       val dodgeIFrame = CombatSystem.isDodgeIFrameActive(engine.playerState, stateElapsed)
       val shadowAlpha = if ((engine.invulnTimer > 0f || dodgeIFrame) && ((timeSec * 20f).toInt() % 2 == 0) && !engine.isDead) 0.55f else 1f
-      val isAttack = engine.playerState in setOf(PlayerState.ATTACK_1, PlayerState.ATTACK_2, PlayerState.ATTACK_3, PlayerState.HEAVY_ATTACK, PlayerState.AIR_KICK, PlayerState.SLIDE_ATTACK)
+      val isAttack = engine.playerState in PLAYER_ATTACK_STATES
 
       // Parry Shockwave Ring
       if (engine.playerState == PlayerState.PARRY) {
@@ -446,18 +460,67 @@ object WorldRenderer {
         timeSec = timeSec,
       )
 
-      // Weapon Slash Arc Trail VFX synced to active AttackPhase
+      // Strike / Weapon Arc Trail VFX synchronized directly with skeletal strike anchor & swept trajectory
       val atkProg = if (engine.stateDuration > 0.0001f) engine.stateProgress else (engine.animTime / 0.28f).coerceIn(0f, 1f)
-      if (isAttack && (engine.currentAttackPhase == AttackPhase.ACTIVE || atkProg in 0.20f..0.76f)) {
+      if (isAttack && (engine.currentAttackPhase == AttackPhase.ACTIVE || atkProg in 0.18f..0.78f)) {
         val dir = if (engine.facingRight) 1f else -1f
-        val p0 = project(drawPx + dir * 0.25f, drawPy + 1.55f, 0f)
-        val p1 = project(drawPx + dir * (equipped.reachMeters * 0.85f), drawPy + 1.05f, 0f)
-        val p2 = project(drawPx + dir * 0.35f, drawPy + 0.52f, 0f)
+        val anchors = StickmanRig.computeWorldSkeletonAnchors(drawPx, drawPy, engine.facingRight, shadowPose, 1f, equipped)
+        val activeAttack = engine.activePlayerAttack
+        val def = activeAttack?.definition
+        val tipX: Float
+        val tipY: Float
+        val pivotX: Float
+        val pivotY: Float
+        when (def?.anchorKind) {
+          HitboxAnchorKind.FOOT_RIGHT -> {
+            tipX = anchors.footRX + dir * def.reachOffset
+            tipY = anchors.footRY
+            pivotX = anchors.hipX
+            pivotY = anchors.hipY
+          }
+          HitboxAnchorKind.FOOT_LEFT -> {
+            tipX = anchors.footLX + dir * def.reachOffset
+            tipY = anchors.footLY
+            pivotX = anchors.hipX
+            pivotY = anchors.hipY
+          }
+          HitboxAnchorKind.FIST_LEFT -> {
+            tipX = anchors.handLX + dir * def.reachOffset
+            tipY = anchors.handLY
+            pivotX = anchors.chestX
+            pivotY = anchors.chestY
+          }
+          HitboxAnchorKind.FIST_RIGHT -> {
+            tipX = anchors.handRX + dir * def.reachOffset
+            tipY = anchors.handRY
+            pivotX = anchors.chestX
+            pivotY = anchors.chestY
+          }
+          HitboxAnchorKind.WEAPON_BLADE -> {
+            tipX = anchors.weaponTipX + dir * def.reachOffset
+            tipY = anchors.weaponTipY
+            pivotX = anchors.weaponBaseX
+            pivotY = anchors.weaponBaseY
+          }
+          else -> {
+            tipX = anchors.weaponTipX
+            tipY = anchors.weaponTipY
+            pivotX = anchors.chestX
+            pivotY = anchors.chestY
+          }
+        }
+        val prevTipX = if (activeAttack != null && activeAttack.hasPrevSample) activeAttack.prevWeaponTipX else (pivotX + dir * 0.18f)
+        val prevTipY = if (activeAttack != null && activeAttack.hasPrevSample) activeAttack.prevWeaponTipY else (tipY + 0.28f)
+        val midX = (prevTipX + tipX) * 0.5f + dir * 0.14f
+        val midY = (prevTipY + tipY) * 0.5f
+        val p0 = project(prevTipX, prevTipY, 0f)
+        val p1 = project(midX, midY, 0f)
+        val p2 = project(tipX, tipY, 0f)
         val slashAlpha = (1f - ((atkProg - 0.16f) / 0.62f)).coerceIn(0.18f, 0.88f)
         slashPath.reset()
         slashPath.moveTo(p0.x, p0.y)
         slashPath.quadraticTo(p1.x, p1.y, p2.x, p2.y)
-        drawPath(slashPath, color = Color(equipped.trailHex).copy(alpha = slashAlpha), style = Stroke(width = (0.065f * ppm).coerceAtLeast(4.5f)))
+        drawPath(slashPath, color = Color(equipped.trailHex).copy(alpha = slashAlpha), style = Stroke(width = (0.065f * ppm).coerceAtLeast(4.5f), cap = StrokeCap.Round))
       }
 
       // 13. Particles & Atmospheric Rain

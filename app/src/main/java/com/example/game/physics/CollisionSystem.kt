@@ -335,7 +335,7 @@ object CollisionSystem {
       val dy = py - ay
       return dx * dx + dy * dy
     }
-    val t = (((px - ax) * abx + (py - aby) * 0f + (py - ay) * aby) / lenSq).coerceIn(0f, 1f)
+    val t = (((px - ax) * abx + (py - ay) * aby) / lenSq).coerceIn(0f, 1f)
     val cx = ax + abx * t
     val cy = ay + aby * t
     val dx = px - cx
