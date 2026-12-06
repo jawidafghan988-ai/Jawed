@@ -309,65 +309,80 @@ class Stage5CameraInputIntegrationTest {
     }
     composeRule.waitForIdle()
 
-    // Simultaneous 4-finger input: joystick (p0) + sprint (p1) + jump (p2) + light attack tap (p3)
-    composeRule.onNodeWithTag("ctrl_joystick").performTouchInput {
-      down(pointerId = 0, center)
-      moveBy(pointerId = 0, Offset(45f, 0f))
-    }
-    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performTouchInput {
-      down(pointerId = 11, center)
-      up(pointerId = 11)
-    }
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ctrl_sprint").performTouchInput { down(pointerId = 1, center) }
-    composeRule.onNodeWithTag("ctrl_jump").performTouchInput { down(pointerId = 2, center) }
-    composeRule.onNodeWithTag("ctrl_attack").performTouchInput { down(pointerId = 3, center); up(pointerId = 3) }
+    // Expand controls before collecting their screen coordinates.
+    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performClick()
     composeRule.waitForIdle()
 
-    assertTrue("Joystick right should be active", input.joystickX > 0.5f)
-    assertTrue("Sprint should remain held alongside joystick", input.sprint)
-    assertTrue("Jump should remain held alongside sprint & joystick", input.jumpHeld)
-    assertTrue("Light attack tap should trigger while moving and jumping", input.lightAttackPressed)
+    fun center(tag: String): Offset =
+      composeRule.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center
 
-    // Release sprint pointer ONLY (up) -> joystick and jump must stay active!
-    composeRule.onNodeWithTag("ctrl_sprint").performTouchInput { up(pointerId = 1) }
-    composeRule.waitForIdle()
-    assertFalse("Sprint release must release sprint", input.sprint)
-    assertTrue("Joystick must remain active after sprint release", input.joystickX > 0.5f)
-    assertTrue("Jump must remain held after sprint release", input.jumpHeld)
+    val joystick = center("ctrl_joystick")
+    val sprint = center("ctrl_sprint")
+    val jump = center("ctrl_jump")
+    val attack = center("ctrl_attack")
+    val block = center("ctrl_block")
+    val dodge = center("ctrl_dodge")
+    val heavy = center("ctrl_heavy")
+    val slide = center("ctrl_slide")
+    val interact = center("ctrl_interact")
+    val weaponAction = center("ctrl_weapon_action")
+    val throwable = center("ctrl_throw")
 
-    // Second stray finger touching joystick edge & lifting does NOT hijack or clear active pointer 0
-    composeRule.onNodeWithTag("ctrl_joystick").performTouchInput {
-      down(pointerId = 12, center + Offset(-20f, 0f))
+    // All pointers share one root-level injection stream, matching real simultaneous
+    // screen touches instead of creating unrelated per-node pointer injectors.
+    composeRule.onRoot().performTouchInput {
+      down(pointerId = 0, position = joystick)
+      moveBy(pointerId = 0, delta = Offset(45f, 0f))
+      down(pointerId = 1, position = sprint)
+      down(pointerId = 2, position = jump)
+      down(pointerId = 3, position = attack)
+      up(pointerId = 3)
+
+      assertTrue("Joystick right should be active", input.joystickX > 0.5f)
+      assertTrue("Sprint should remain held alongside joystick", input.sprint)
+      assertTrue("Jump should remain held alongside sprint & joystick", input.jumpHeld)
+      assertTrue("Light attack tap should trigger while moving and jumping", input.lightAttackPressed)
+
+      // Releasing one finger must not release the other held controls.
+      up(pointerId = 1)
+      assertFalse("Sprint release must release sprint", input.sprint)
+      assertTrue("Joystick must remain active after sprint release", input.joystickX > 0.5f)
+      assertTrue("Jump must remain held after sprint release", input.jumpHeld)
+
+      // A stray pointer on the joystick must not hijack the original pointer.
+      down(pointerId = 12, position = joystick + Offset(-20f, 0f))
       up(pointerId = 12)
+      assertTrue("Stray pointer must not reset the tracked joystick pointer", input.joystickX > 0.5f)
+
+      input.clearTransientEdges()
+      down(pointerId = 4, position = block)
+      down(pointerId = 5, position = dodge)
+      up(pointerId = 5)
+      down(pointerId = 6, position = heavy)
+      up(pointerId = 6)
+      down(pointerId = 7, position = slide)
+      up(pointerId = 7)
+      down(pointerId = 8, position = interact)
+      up(pointerId = 8)
+      down(pointerId = 9, position = weaponAction)
+      up(pointerId = 9)
+      down(pointerId = 10, position = throwable)
+      up(pointerId = 10)
+
+      assertTrue(input.blockHeld)
+      assertTrue(input.blockJustPressed)
+      assertTrue(input.dodgePressed)
+      assertTrue(input.heavyAttackPressed)
+      assertTrue(input.parkourPressed)
+      assertTrue(input.interactPressed)
+      assertTrue(input.weaponActionPressed)
+      assertTrue(input.throwPressed)
+
+      // Release only the remaining held pointers.
+      up(pointerId = 0)
+      up(pointerId = 2)
+      up(pointerId = 4)
     }
-    composeRule.waitForIdle()
-    assertTrue("Stray second finger on joystick must not reset tracked pointer 0", input.joystickX > 0.5f)
-
-    // Hold block + trigger dodge, heavy, slide, interact, weapon action, throwable
-    input.clearTransientEdges()
-    composeRule.onNodeWithTag("ctrl_block").performTouchInput { down(pointerId = 4, center) }
-    composeRule.onNodeWithTag("ctrl_dodge").performTouchInput { down(pointerId = 5, center); up(pointerId = 5) }
-    composeRule.onNodeWithTag("ctrl_heavy").performTouchInput { down(pointerId = 6, center); up(pointerId = 6) }
-    composeRule.onNodeWithTag("ctrl_slide").performTouchInput { down(pointerId = 7, center); up(pointerId = 7) }
-    composeRule.onNodeWithTag("ctrl_interact").performTouchInput { down(pointerId = 8, center); up(pointerId = 8) }
-    composeRule.onNodeWithTag("ctrl_weapon_action").performTouchInput { down(pointerId = 9, center); up(pointerId = 9) }
-    composeRule.onNodeWithTag("ctrl_throw").performTouchInput { down(pointerId = 10, center); up(pointerId = 10) }
-    composeRule.waitForIdle()
-
-    assertTrue(input.blockHeld)
-    assertTrue(input.blockJustPressed)
-    assertTrue(input.dodgePressed)
-    assertTrue(input.heavyAttackPressed)
-    assertTrue(input.parkourPressed)
-    assertTrue(input.interactPressed)
-    assertTrue(input.weaponActionPressed)
-    assertTrue(input.throwPressed)
-
-    // Release remaining held buttons
-    composeRule.onNodeWithTag("ctrl_joystick").performTouchInput { up(pointerId = 0) }
-    composeRule.onNodeWithTag("ctrl_jump").performTouchInput { up(pointerId = 2) }
-    composeRule.onNodeWithTag("ctrl_block").performTouchInput { up(pointerId = 4) }
     composeRule.waitForIdle()
     assertEquals(0f, input.joystickX, 0.0001f)
     assertFalse(input.jumpHeld)
