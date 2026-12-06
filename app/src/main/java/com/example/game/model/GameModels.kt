@@ -18,6 +18,8 @@ enum class PlayerState {
   HARD_RECOVERY,
   DIVE_ROLL,
   CROUCH,
+  REST_SIT,
+  REST_LYING,
   CRAWL,
   SLIDE,
   SLIDE_ATTACK,
