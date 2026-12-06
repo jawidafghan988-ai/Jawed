@@ -1,7 +1,6 @@
 package com.example.game.renderer
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GameTextureLibraryTest {
@@ -9,10 +8,9 @@ class GameTextureLibraryTest {
     assertEquals(1000, GameTextureLibrary.TEXTURE_COUNT)
   }
 
-  @Test fun materialPathsAreStableAndWrapIndices() {
-    assertEquals("game/art/materials/mat_0000.png", GameTextureLibrary.materialAssetPath(0))
-    assertEquals("game/art/materials/mat_0999.png", GameTextureLibrary.materialAssetPath(999))
-    assertEquals("game/art/materials/mat_0000.png", GameTextureLibrary.materialAssetPath(1000))
-    assertEquals("game/art/materials/mat_0999.png", GameTextureLibrary.materialAssetPath(-1))
+  @Test fun materialPacksCoverTheCatalog() {
+    assertEquals("game/art/materials/material_pack_00.zip", GameTextureLibrary.packAssetPath(0))
+    assertEquals("game/art/materials/material_pack_09.zip", GameTextureLibrary.packAssetPath(9))
+    assertEquals("game/art/materials/material_pack_00.zip", GameTextureLibrary.packAssetPath(10))
   }
 }
