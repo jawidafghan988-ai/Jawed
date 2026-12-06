@@ -49,6 +49,7 @@ import com.example.game.physics.ObstacleClass
 import com.example.game.physics.TraversalAction
 import com.example.game.physics.TraversalController
 import com.example.game.physics.TraversalInput
+import com.example.game.physics.TraversalTuning
 import com.example.game.renderer.StickmanRig
 import kotlin.math.PI
 import kotlin.math.abs
