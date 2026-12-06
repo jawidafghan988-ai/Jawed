@@ -120,4 +120,12 @@ class TraversalControllerTest {
       TraversalController.slideEntryVelocity(20f, true), 0.0001f)
   }
 
+  @Test
+  fun slideRequiresActualRunningMomentum() {
+    assertTrue(!TraversalController.canEnterSlide(2.5f))
+    assertTrue(!TraversalController.canEnterSlide(-4.39f))
+    assertTrue(TraversalController.canEnterSlide(TraversalTuning.SLIDE_MIN_ENTRY_SPEED))
+    assertTrue(TraversalController.canEnterSlide(-5.2f))
+  }
+
 }
