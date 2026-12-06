@@ -138,6 +138,7 @@ Do not tune constants from intuition alone. Add regression tests around each rep
 - Reduced motion-afterimage opacity in `WorldRenderer.kt` from `0.42` to `0.18` to reduce the distracting ghost silhouette noted during gameplay review.
 - Added `PhysicsConfigTest.kt` covering jump-height/velocity consistency, non-positive jump height, zero-delta damping, and damping direction/magnitude.
 - Updated `.github/workflows/android-apk.yml` to run `:app:testDebugUnitTest` before `:app:assembleDebug` on the audit branch and `main`.
+- CI log inspection exposed the existing test blocker: all Robolectric suites target API 36, which requires Java 21, while CI previously used Java 17. Updated the workflow to JDK 21; the new run must confirm the fix.
 
 ### Physics findings
 The inspected solver already uses a fixed-step simulation, bounded continuous substeps, step-up and step-down handling, headroom checks, and highest-valid-support selection. The inspected values do not establish a reproducible defect, so no physics constants or collision response behavior were changed. The new tests protect the pure physics configuration math; collision edge-case coverage still needs dedicated fixture tests and runtime replay evidence.
