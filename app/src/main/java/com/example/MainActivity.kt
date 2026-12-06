@@ -25,6 +25,7 @@ import com.example.game.audio.SoundEngine
 import com.example.game.data.LevelData
 import com.example.game.data.SaveManager
 import com.example.game.engine.GameEngine
+import com.example.game.renderer.GameTextureLibrary
 import com.example.game.ui.ChapterSelectScreen
 import com.example.game.ui.CinematicIntroScreen
 import com.example.game.ui.CreditsScreen
@@ -61,6 +62,7 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       ShadowTheme {
+        val gameTextures = remember { GameTextureLibrary.load(resources) }
         var hasPlayedIntro by rememberSaveable { mutableStateOf(false) }
         var destination by rememberSaveable {
           mutableStateOf(if (hasPlayedIntro) AppDestination.MAIN_MENU else AppDestination.INTRO)
@@ -171,6 +173,7 @@ class MainActivity : ComponentActivity() {
           AppDestination.MAIN_MENU -> {
             MainMenuScreen(
               saveData = currentSave,
+              textureLibrary = gameTextures,
               onNewGame = { launchGameplay(1, fromCheckpoint = false) },
               onContinue = {
                 if (currentSave.hasActiveRun) {
@@ -253,6 +256,7 @@ class MainActivity : ComponentActivity() {
           AppDestination.PLAYING -> {
             GameScreen(
               engine = gameEngine,
+              textureLibrary = gameTextures,
               onExitToMenu = {
                 gameEngine.input.resetAll()
                 saveVersion++
