@@ -87,4 +87,23 @@ class TraversalControllerTest {
     assertTrue(result.colliderHeight <= TraversalTuning.CROUCH_HEIGHT)
   }
 
+  @Test
+  fun completedSlideDoesNotRestartOnTheSameFrame() {
+    val previous = TraversalState(
+      stance = BodyStance.SLIDING,
+      action = TraversalAction.SLIDE,
+      actionTime = TraversalTuning.SLIDE_DURATION - 0.01f,
+      slideSpeed = 7f,
+      colliderHeight = TraversalTuning.SLIDE_HEIGHT,
+    )
+    val result = TraversalController.step(
+      previous = previous,
+      input = TraversalInput(moveX = 1f, sprintHeld = true, crouchHeld = true),
+      horizontalVelocity = 7f,
+      dt = 0.02f,
+    )
+    assertEquals(TraversalAction.NONE, result.state.action)
+    assertTrue(result.state.cooldown > 0f)
+  }
+
 }
