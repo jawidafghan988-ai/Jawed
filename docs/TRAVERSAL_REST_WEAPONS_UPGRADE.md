@@ -7,7 +7,7 @@ This upgrade keeps the existing Kotlin/Jetpack Compose 2.5D game architecture. I
 - **Sit:** remain grounded and stationary, then hold the crouch control for approximately 0.72 seconds.
 - **Lie down:** remain grounded and stationary, then hold the joystick down direction for approximately 0.72 seconds.
 - **Stand:** release the crouch/down input or move. Standing is permitted only when the full standing body box has clear headroom.
-- If the overhead space is too low, the player remains in the compact resting pose rather than expanding the collider into the ceiling.
+- If the overhead space is too low, the player remains in the compact resting pose rather than expanding the collider into the ceiling; directional input lets the player scoot out using the current compact collider.
 
 ## Traversal decision rules
 
