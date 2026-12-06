@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 1,
+  "assetPack": "SHADOW Material Library",
+  "textureCount": 1000,
+  "tileSizePx": 32,
+  "format": "PNG",
+  "storage": "Ten ZIP packs in app/src/main/assets/game/art/materials/",
+  "cache": {
+    "strategy": "lazy-pack-load",
+    "maxEntries": 1000,
+    "estimatedDecodedMemoryMB": 4
+  },
+  "families": [
+    {
+      "id": "industrial_steel",
+      "description": "Dark steel, bolts and brushed metal",
+      "pack": "material_pack_00.zip",
+      "firstTexture": 0,
+      "lastTexture": 99,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    },
+    {
+      "id": "blue_alloy",
+      "description": "Blue-grey alloy and reinforced panels",
+      "pack": "material_pack_01.zip",
+      "firstTexture": 100,
+      "lastTexture": 199,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    },
+    {
+      "id": "rusted_metal",
+      "description": "Oxidized metal and weathered iron",
+      "pack": "material_pack_02.zip",
+      "firstTexture": 200,
+      "lastTexture": 299,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    },
+    {
+      "id": "urban_concrete",
+      "description": "Concrete, stone and masonry",
+      "pack": "material_pack_03.zip",
+      "firstTexture": 300,
+      "lastTexture": 399,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    },
+    {
+      "id": "tactical_armor",
+      "description": "Tactical armor and dark composite",
+      "pack": "material_pack_04.zip",
+      "firstTexture": 400,
+      "lastTexture": 499,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    },
+    {
+      "id": "energy_circuit",
+      "description": "Cyan and violet energy circuitry",
+      "pack": "material_pack_05.zip",
+      "firstTexture": 500,
+      "lastTexture": 599,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    },
+    {
+      "id": "factory_panel",
+      "description": "Industrial grilles and machine panels",
+      "pack": "material_pack_06.zip",
+      "firstTexture": 600,
+      "lastTexture": 699,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    },
+    {
+      "id": "hazard_brass",
+      "description": "Warning yellow, brass and hazard surfaces",
+      "pack": "material_pack_07.zip",
+      "firstTexture": 700,
+      "lastTexture": 799,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    },
+    {
+      "id": "crimson_composite",
+      "description": "Crimson security armor and panels",
+      "pack": "material_pack_08.zip",
+      "firstTexture": 800,
+      "lastTexture": 899,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    },
+    {
+      "id": "violet_tech",
+      "description": "Violet high-tech and containment surfaces",
+      "pack": "material_pack_09.zip",
+      "firstTexture": 900,
+      "lastTexture": 999,
+      "variants": 100,
+      "patterns": [
+        "noise",
+        "etched-lines",
+        "horizontal-grain",
+        "vertical-grain",
+        "brick-grid",
+        "reinforced-grid",
+        "crosshatch",
+        "hazard-blocks",
+        "woven-stripes",
+        "bolted-panels"
+      ]
+    }
+  ]
+}
