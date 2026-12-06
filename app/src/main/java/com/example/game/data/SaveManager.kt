@@ -14,72 +14,100 @@ class SaveManager(context: Context) {
     context.getSharedPreferences("shadow_last_run_save_v1", Context.MODE_PRIVATE)
 
   fun load(): SaveData {
+    val maxChapter = LevelData.chapters.size.coerceAtLeast(1)
+    fun safeInt(key: String, default: Int, min: Int = Int.MIN_VALUE, max: Int = Int.MAX_VALUE): Int =
+      runCatching { prefs.getInt(key, default) }.getOrDefault(default).coerceIn(min, max)
+
+    fun safeFloat(key: String, default: Float, min: Float, max: Float): Float {
+      val v = runCatching { prefs.getFloat(key, default) }.getOrDefault(default)
+      return if (v.isFinite()) v.coerceIn(min, max) else default
+    }
+
+    fun safeBool(key: String, default: Boolean): Boolean =
+      runCatching { prefs.getBoolean(key, default) }.getOrDefault(default)
+
+    fun safeString(key: String, default: String): String =
+      runCatching { prefs.getString(key, default) }.getOrNull() ?: default
+
+    fun safeStringSet(key: String, default: Set<String>): Set<String> =
+      runCatching { prefs.getStringSet(key, default) }.getOrNull()?.toSet() ?: default
+
     return try {
-      val version = prefs.getInt("version", 3)
+      val version = safeInt("version", 3)
       if (version !in 1..3) return SaveData()
-      val unlockedChapRaw = prefs.getStringSet("unlocked_chapters", setOf("1")) ?: setOf("1")
+      val unlockedChapRaw = safeStringSet("unlocked_chapters", setOf("1"))
       val unlockedChapters =
-        unlockedChapRaw.mapNotNull { it.toIntOrNull() }.toMutableSet().apply { add(1) }.toSet()
-      val completedRaw = prefs.getStringSet("completed_chapters", emptySet()) ?: emptySet()
-      val completedChapters = completedRaw.mapNotNull { it.toIntOrNull() }.toSet()
-      val collectedIds = prefs.getStringSet("collected_ids", emptySet()) ?: emptySet()
-      val weaponRaw = prefs.getStringSet("unlocked_weapons", setOf(WeaponType.UNARMED.name)) ?: setOf(WeaponType.UNARMED.name)
+        unlockedChapRaw
+          .mapNotNull { it.toIntOrNull() }
+          .filter { it in 1..maxChapter }
+          .toMutableSet()
+          .apply { add(1) }
+          .toSet()
+      val completedRaw = safeStringSet("completed_chapters", emptySet())
+      val completedChapters =
+        completedRaw
+          .mapNotNull { it.toIntOrNull() }
+          .filter { it in 1..maxChapter }
+          .toSet()
+      val collectedIds = safeStringSet("collected_ids", emptySet())
+      val weaponRaw = safeStringSet("unlocked_weapons", setOf(WeaponType.UNARMED.name))
       val unlockedWeapons =
-        weaponRaw.mapNotNull { runCatching { WeaponType.valueOf(it) }.getOrNull() }.toMutableSet().apply {
-          add(WeaponType.UNARMED)
-        }
+        weaponRaw
+          .mapNotNull { runCatching { WeaponType.valueOf(it) }.getOrNull() }
+          .toMutableSet()
+          .apply { add(WeaponType.UNARMED) }
       val equipped =
-        runCatching { WeaponType.valueOf(prefs.getString("equipped_weapon", WeaponType.UNARMED.name) ?: "") }
+        runCatching { WeaponType.valueOf(safeString("equipped_weapon", WeaponType.UNARMED.name)) }
           .getOrDefault(WeaponType.UNARMED)
 
       val difficulty =
-        runCatching { Difficulty.valueOf(prefs.getString("difficulty", Difficulty.NORMAL.name) ?: "") }
+        runCatching { Difficulty.valueOf(safeString("difficulty", Difficulty.NORMAL.name)) }
           .getOrDefault(Difficulty.NORMAL)
       val quality =
-        runCatching { GraphicsQuality.valueOf(prefs.getString("graphics_quality", GraphicsQuality.HIGH.name) ?: "") }
+        runCatching { GraphicsQuality.valueOf(safeString("graphics_quality", GraphicsQuality.HIGH.name)) }
           .getOrDefault(GraphicsQuality.HIGH)
 
       SaveData(
         version = 3,
-        hasActiveRun = prefs.getBoolean("has_active_run", false),
-        currentChapter = prefs.getInt("current_chapter", 1).coerceIn(1, 8),
-        lastCheckpointId = prefs.getString("last_checkpoint_id", "") ?: "",
+        hasActiveRun = safeBool("has_active_run", false),
+        currentChapter = safeInt("current_chapter", 1, 1, maxChapter),
+        lastCheckpointId = safeString("last_checkpoint_id", ""),
         unlockedChapters = unlockedChapters,
         completedChapters = completedChapters,
-        collectedIds = collectedIds.toSet(),
+        collectedIds = collectedIds,
         unlockedWeapons = unlockedWeapons,
         equippedWeapon = if (equipped in unlockedWeapons) equipped else WeaponType.UNARMED,
-        bestTimeSeconds = prefs.getFloat("best_time", 0f),
-        bestScore = prefs.getInt("best_score", 0),
+        bestTimeSeconds = safeFloat("best_time", 0f, 0f, 86400f),
+        bestScore = safeInt("best_score", 0, 0, Int.MAX_VALUE),
         upgrades =
           PlayerUpgrades(
-            tokens = prefs.getInt("upg_tokens", 0),
-            speedLevel = prefs.getInt("upg_speed", 0),
-            jumpLevel = prefs.getInt("upg_jump", 0),
-            attackLevel = prefs.getInt("upg_attack", 0),
-            parryLevel = prefs.getInt("upg_parry", 0),
-            defenseLevel = prefs.getInt("upg_defense", 0),
-            healthLevel = prefs.getInt("upg_health", 0),
-            doubleJumpUnlocked = prefs.getBoolean("upg_double_jump", false),
+            tokens = safeInt("upg_tokens", 0, 0, 999),
+            speedLevel = safeInt("upg_speed", 0, 0, 4),
+            jumpLevel = safeInt("upg_jump", 0, 0, 4),
+            attackLevel = safeInt("upg_attack", 0, 0, 4),
+            parryLevel = safeInt("upg_parry", 0, 0, 4),
+            defenseLevel = safeInt("upg_defense", 0, 0, 4),
+            healthLevel = safeInt("upg_health", 0, 0, 4),
+            doubleJumpUnlocked = safeBool("upg_double_jump", false),
           ),
         settings =
           GameSettings(
             difficulty = difficulty,
             graphicsQuality = quality,
-            masterVolume = prefs.getFloat("master_vol", 1.0f).coerceIn(0f, 1f),
-            sfxVolume = prefs.getFloat("sfx_vol", 0.8f).coerceIn(0f, 1f),
-            musicVolume = prefs.getFloat("music_vol", 0.55f).coerceIn(0f, 1f),
-            controlScale = prefs.getFloat("ctrl_scale", 1.0f).coerceIn(0.75f, 1.35f),
-            controlOpacity = prefs.getFloat("ctrl_opacity", 0.85f).coerceIn(0.35f, 1.0f),
-            controlSensitivity = prefs.getFloat("ctrl_sens", 1.0f).coerceIn(0.6f, 1.5f),
-            cameraDistance = prefs.getFloat("cam_distance", 1.0f).coerceIn(0.78f, 1.28f),
-            cameraSensitivity = prefs.getFloat("cam_sens", 1.0f).coerceIn(0.6f, 1.5f),
-            cameraShakeIntensity = prefs.getFloat("cam_shake", 1.0f).coerceIn(0f, 1.5f),
-            reducedScreenShake = prefs.getBoolean("reduced_shake", false),
-            hapticFeedback = prefs.getBoolean("haptic_feedback", true),
-            subtitlesEnabled = prefs.getBoolean("subtitles_enabled", true),
-            combatAssist = prefs.getBoolean("combat_assist", false),
-            debugPhysicsOverlay = prefs.getBoolean("debug_physics_overlay", false),
+            masterVolume = safeFloat("master_vol", 1.0f, 0f, 1f),
+            sfxVolume = safeFloat("sfx_vol", 0.8f, 0f, 1f),
+            musicVolume = safeFloat("music_vol", 0.55f, 0f, 1f),
+            controlScale = safeFloat("ctrl_scale", 1.0f, 0.75f, 1.35f),
+            controlOpacity = safeFloat("ctrl_opacity", 0.85f, 0.35f, 1.0f),
+            controlSensitivity = safeFloat("ctrl_sens", 1.0f, 0.6f, 1.5f),
+            cameraDistance = safeFloat("cam_distance", 1.0f, 0.78f, 1.28f),
+            cameraSensitivity = safeFloat("cam_sens", 1.0f, 0.6f, 1.5f),
+            cameraShakeIntensity = safeFloat("cam_shake", 1.0f, 0f, 1.5f),
+            reducedScreenShake = safeBool("reduced_shake", false),
+            hapticFeedback = safeBool("haptic_feedback", true),
+            subtitlesEnabled = safeBool("subtitles_enabled", true),
+            combatAssist = safeBool("combat_assist", false),
+            debugPhysicsOverlay = safeBool("debug_physics_overlay", false),
           ),
       )
     } catch (_: Exception) {

@@ -6,12 +6,12 @@ import androidx.compose.runtime.Composable
 
 private val ShadowDarkColorScheme =
   darkColorScheme(
-    primary = ShadowCyan,
-    onPrimary = ShadowObsidian,
+    primary = ShadowCrimson,
+    onPrimary = ShadowTextPrimary,
     primaryContainer = ShadowSurfaceElevated,
     onPrimaryContainer = ShadowTextPrimary,
-    secondary = ShadowCrimson,
-    onSecondary = ShadowTextPrimary,
+    secondary = ShadowCyan,
+    onSecondary = ShadowObsidian,
     secondaryContainer = ShadowSurface,
     onSecondaryContainer = ShadowTextPrimary,
     tertiary = ShadowAmber,

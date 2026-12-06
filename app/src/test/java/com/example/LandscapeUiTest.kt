@@ -28,10 +28,16 @@ class LandscapeUiTest {
     repeat(3) { composeRule.mainClock.advanceTimeByFrame() }
   }
 
+  private fun skipLaunchIntro() {
+    pumpFrames()
+    composeRule.onNodeWithTag("cinematic_intro_skip_button").assertIsDisplayed().performClick()
+    pumpFrames()
+  }
+
   @Test
   @Config(sdk = [36], qualifiers = "w800dp-h450dp-land")
   fun `landscape 16_9 menu, intro, controls, and pause flow work`() {
-    pumpFrames()
+    skipLaunchIntro()
     composeRule.onNodeWithTag("menu_new_game_button").assertIsDisplayed().performClick()
     pumpFrames()
 
@@ -70,7 +76,7 @@ class LandscapeUiTest {
   @Test
   @Config(sdk = [36], qualifiers = "w640dp-h360dp-land")
   fun `compact 16_9 landscape phone scales controls cleanly without overlap`() {
-    pumpFrames()
+    skipLaunchIntro()
     composeRule.onNodeWithTag("menu_weapons_button").assertIsDisplayed().performClick()
     pumpFrames()
     composeRule.onNodeWithTag("weapons_modal").assertIsDisplayed()
@@ -102,7 +108,7 @@ class LandscapeUiTest {
   @Test
   @Config(sdk = [36], qualifiers = "w915dp-h412dp-land")
   fun `wide 20_9 landscape phone renders menu and controls without clipping`() {
-    pumpFrames()
+    skipLaunchIntro()
     composeRule.onNodeWithTag("menu_new_game_button").assertIsDisplayed().performClick()
     pumpFrames()
     composeRule.onNodeWithTag("intro_next_button").assertIsDisplayed().performClick()

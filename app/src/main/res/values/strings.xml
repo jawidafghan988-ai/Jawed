@@ -1,16 +1,30 @@
 <resources>
     <string name="app_name">Shadow</string>
+    <string name="title_primary">SHADOW</string>
+    <string name="title_subtitle">THE LAST RUN</string>
     <string name="title_full">SHADOW: THE LAST RUN</string>
     <string name="subtitle_tagline">2.5D STICKMAN PARKOUR &amp; MARTIAL ARTS</string>
-    <string name="btn_new_game">NEW RUN</string>
+    <string name="branding_created_by_label">CREATED BY</string>
+    <string name="branding_creator_name">JAWED</string>
+    <string name="branding_production">A BAMIK COMPANY PRODUCTION</string>
+    <string name="branding_creator_credit">Developed by Jawed</string>
+    <string name="branding_company_name">Bamik Company</string>
+    <string name="btn_skip">SKIP</string>
+    <string name="btn_back">BACK</string>
+    <string name="btn_new_game">NEW GAME</string>
     <string name="btn_continue">CONTINUE</string>
     <string name="btn_chapters">CHAPTERS</string>
     <string name="btn_weapons">WEAPONS</string>
     <string name="btn_skills">SKILLS</string>
     <string name="btn_settings">SETTINGS</string>
     <string name="btn_credits">CREDITS</string>
+    <string name="btn_exit">EXIT</string>
     <string name="btn_resume">RESUME</string>
     <string name="btn_restart_checkpoint">CHECKPOINT</string>
     <string name="btn_restart_level">RESTART CHAPTER</string>
     <string name="btn_main_menu">MAIN MENU</string>
+    <string name="exit_confirm_title">EXIT SHADOW?</string>
+    <string name="exit_confirm_body">Your unlocked chapters, upgrades, and active checkpoints are saved automatically.</string>
+    <string name="btn_confirm_exit">EXIT GAME</string>
+    <string name="btn_cancel">CANCEL</string>
 </resources>
