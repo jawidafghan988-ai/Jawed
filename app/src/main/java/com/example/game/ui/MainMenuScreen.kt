@@ -72,6 +72,7 @@ import com.example.game.data.LevelData
 import com.example.game.model.PlayerState
 import com.example.game.model.SaveData
 import com.example.game.renderer.StickmanRig
+import com.example.game.renderer.GameTextureLibrary
 import com.example.ui.theme.RajdhaniFontFamily
 import com.example.ui.theme.ShadowBorder
 import com.example.ui.theme.ShadowBorderSubtle
@@ -98,6 +99,7 @@ fun MainMenuScreen(
   onOpenSettings: () -> Unit,
   onOpenCredits: () -> Unit,
   onRequestExit: () -> Unit,
+  textureLibrary: GameTextureLibrary? = null,
 ) {
   var animSec by remember { mutableFloatStateOf(0f) }
   LaunchedEffect(Unit) {
@@ -192,6 +194,7 @@ fun MainMenuScreen(
         drawScarf = true,
         velX = 1.5f,
         timeSec = animSec,
+        textureLibrary = textureLibrary,
       )
 
       // Subtle atmospheric rain streaks in cool slate
