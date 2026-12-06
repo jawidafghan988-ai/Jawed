@@ -65,6 +65,9 @@ object TraversalTuning {
 object TraversalController {
   private const val EPSILON = 0.0001f
 
+  fun canEnterSlide(horizontalVelocity: Float): Boolean =
+    abs(horizontalVelocity) >= TraversalTuning.SLIDE_MIN_ENTRY_SPEED
+
   /** Preserves approach momentum instead of assigning every slide the same launch speed. */
   fun slideEntryVelocity(
     horizontalVelocity: Float,
