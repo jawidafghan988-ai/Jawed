@@ -1,5 +1,6 @@
 name: Build Android APK
 # Validate the current SHADOW upgrade branch before merge.
+# Includes the latest low-profile resting movement and procedural platform details.
 
 on:
   push:
