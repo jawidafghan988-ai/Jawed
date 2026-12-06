@@ -108,7 +108,7 @@ class GameTextureLibrary private constructor(private val assets: AssetManager) {
 }
 
 /** Repeats a material tile through a clipped polygon without changing collision geometry. */
-fun DrawScope.drawMaterialTexture(path: Path, image: ImageBitmap, bounds: Rect, alpha: Float = 0.36f, tileSize: Float = 64f) {
+fun DrawScope.drawMaterialTexture(path: Path, image: ImageBitmap, bounds: Rect, alpha: Float = 0.36f, tileSize: Float = 32f) {
   if (bounds.width <= 0f || bounds.height <= 0f || alpha <= 0f) return
   val tile = tileSize.coerceAtLeast(16f)
   clipPath(path) {
