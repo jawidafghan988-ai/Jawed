@@ -314,7 +314,10 @@ class Stage5CameraInputIntegrationTest {
       down(pointerId = 0, center)
       moveBy(pointerId = 0, Offset(45f, 0f))
     }
-    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performClick()
+    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performTouchInput {
+      down(pointerId = 11, center)
+      up(pointerId = 11)
+    }
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("ctrl_sprint").performTouchInput { down(pointerId = 1, center) }
     composeRule.onNodeWithTag("ctrl_jump").performTouchInput { down(pointerId = 2, center) }
@@ -437,6 +440,13 @@ class Stage5CameraInputIntegrationTest {
       }
     }
 
+    composeRule.waitForIdle()
+
+    // Open the Utility Pod so controls intentionally hidden by the LARGE preset
+    // are measured in their expanded, user-accessible state.
+    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
+
     val buttonTags = listOf(
       "ctrl_sprint",
       "ctrl_throw",
@@ -500,7 +510,10 @@ class Stage5CameraInputIntegrationTest {
 
     // Hold joystick (p0) & sprint (p1) then tap pause with independent pointer (p2) -> must clear held input immediately
     composeRule.onNodeWithTag("ctrl_joystick").performTouchInput { down(pointerId = 0, center); moveBy(pointerId = 0, Offset(45f, 0f)) }
-    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performClick()
+    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performTouchInput {
+      down(pointerId = 11, center)
+      up(pointerId = 11)
+    }
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("ctrl_sprint").performTouchInput { down(pointerId = 1, center) }
     repeat(2) { composeRule.mainClock.advanceTimeByFrame() }
