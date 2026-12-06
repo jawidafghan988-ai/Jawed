@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import com.example.game.engine.GameEngine
 import com.example.game.model.WeaponType
 import com.example.game.renderer.WorldRenderer
+import com.example.game.renderer.GameTextureLibrary
 import com.example.ui.theme.ShadowAmber
 import com.example.ui.theme.ShadowBorder
 import com.example.ui.theme.ShadowCrimson
@@ -83,6 +84,7 @@ import com.example.ui.theme.ShadowTextSecondary
 fun GameScreen(
   engine: GameEngine,
   onExitToMenu: () -> Unit,
+  textureLibrary: GameTextureLibrary? = null,
 ) {
   var hud by remember { mutableStateOf(engine.buildHudSnapshot()) }
   var frameTick by remember { mutableLongStateOf(0L) }
@@ -192,7 +194,7 @@ fun GameScreen(
     Canvas(modifier = Modifier.fillMaxSize()) {
       @Suppress("UNUSED_VARIABLE")
       val tick = frameTick
-      WorldRenderer.render(this, engine, animTimeSec, frameDt)
+      WorldRenderer.render(this, engine, animTimeSec, frameDt, textureLibrary)
     }
 
     // Multi-touch Landscape Controls (layered behind Top-Corners HUD so top bar stays unoccluded)
