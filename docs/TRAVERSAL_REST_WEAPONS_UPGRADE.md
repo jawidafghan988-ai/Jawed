@@ -17,7 +17,7 @@ The module also defines reusable rules for slide decay, wall running/jumping, an
 
 ## Rendering changes
 
-StickmanRig now includes procedural seated and lying poses. Weapon rendering adds crossguards, grip and pommel details, staff grip hardware, and a layered emissive energy-blade effect. The rendering path avoids per-frame list creation for staff grip details.
+StickmanRig now includes procedural seated and lying poses. Weapon rendering adds crossguards, grip and pommel details, staff grip hardware, and a layered emissive energy-blade effect. WorldRenderer adds deterministic industrial panel seams, fasteners, and hazard striping to platform surfaces. The rendering path avoids per-frame list creation for staff grip details.
 
 ## Physics and safety
 
