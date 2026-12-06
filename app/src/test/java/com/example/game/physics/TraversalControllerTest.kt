@@ -60,4 +60,10 @@ class TraversalControllerTest {
     assertTrue(TraversalController.canStandInClearance(1.8f))
     assertTrue(!TraversalController.canStandInClearance(1.2f))
   }
+  @Test
+  fun seatedAndLyingStatesUseDifferentCompactColliders() {
+    assertEquals(0.78f, CollisionSystem.playerHeightForState(com.example.game.model.PlayerState.REST_SIT), 0.0001f)
+    assertEquals(0.42f, CollisionSystem.playerHeightForState(com.example.game.model.PlayerState.REST_LYING), 0.0001f)
+  }
+
 }
