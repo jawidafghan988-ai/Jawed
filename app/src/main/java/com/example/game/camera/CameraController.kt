@@ -26,7 +26,7 @@ object CameraConfig {
   const val DEAD_ZONE_HALF_X_IDLE = 0.32f
   const val DEAD_ZONE_UP_Y = 0.72f
   const val DEAD_ZONE_DOWN_Y = 0.42f
-  const val GROUND_STEP_THRESHOLD_Y = 0.24f
+  const val GROUND_STEP_THRESHOLD_Y = 0.06f
 
   // Threat / combat framing
   const val COMBAT_THREAT_RADIUS_X = 9.5f
@@ -38,15 +38,15 @@ object CameraConfig {
   const val MAX_MULTI_ENEMY_BIAS_X = 1.15f
   const val BOSS_MIDPOINT_WEIGHT = 0.38f
 
-  // Dynamic zoom bounds
-  const val DEFAULT_ZOOM = 1.00f
-  const val SPRINT_ZOOM = 0.965f
-  const val WALL_RUN_ZOOM = 0.935f
-  const val ACROBATIC_AIR_ZOOM = 0.89f
-  const val MULTI_ENEMY_MIN_ZOOM = 0.89f
-  const val BOSS_ZOOM = 0.85f
-  const val MIN_ZOOM = 0.80f
-  const val MAX_ZOOM = 1.12f
+  // Dynamic zoom bounds (reframed around 0.85x for broader tactical visibility)
+  const val DEFAULT_ZOOM = 0.85f
+  const val SPRINT_ZOOM = 0.82f
+  const val WALL_RUN_ZOOM = 0.80f
+  const val ACROBATIC_AIR_ZOOM = 0.77f
+  const val MULTI_ENEMY_MIN_ZOOM = 0.76f
+  const val BOSS_ZOOM = 0.73f
+  const val MIN_ZOOM = 0.68f
+  const val MAX_ZOOM = 1.02f
 
   // Damping time constants (seconds)
   const val LOOKAHEAD_SMOOTH_TIME = 0.28f
@@ -335,7 +335,7 @@ class CameraController {
       when {
         activeBoss != null -> CameraConfig.BOSS_ZOOM
         isAcrobaticAir -> CameraConfig.ACROBATIC_AIR_ZOOM
-        nearbyEnemyCount >= 2 -> (0.945f - (nearbyEnemyCount - 2).coerceAtMost(3) * 0.02f).coerceAtLeast(CameraConfig.MULTI_ENEMY_MIN_ZOOM)
+        nearbyEnemyCount >= 2 -> (0.805f - (nearbyEnemyCount - 2).coerceAtMost(3) * 0.015f).coerceAtLeast(CameraConfig.MULTI_ENEMY_MIN_ZOOM)
         playerState == PlayerState.WALL_RUN -> CameraConfig.WALL_RUN_ZOOM
         playerState == PlayerState.SPRINT -> CameraConfig.SPRINT_ZOOM
         else -> CameraConfig.DEFAULT_ZOOM

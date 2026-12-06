@@ -41,6 +41,10 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -514,22 +518,46 @@ fun SettingsScreen(
   onUpdate: ((GameSettings) -> GameSettings) -> Unit,
   onBack: () -> Unit,
 ) {
-  MenuSubScreenScaffold(
-    title = "SETTINGS",
-    subtitle = "All audio, control, camera, and gameplay preferences apply and save immediately",
-    screenTag = "settings_screen",
-    onBack = onBack,
-    trailingAction = {
-      OutlinedButton(
-        onClick = { onUpdate { GameSettings() } },
-        modifier = Modifier.height(48.dp).testTag("settings_reset_button"),
-        shape = RoundedCornerShape(8.dp),
-      ) {
-        Text("RESET DEFAULTS", style = MaterialTheme.typography.labelLarge, color = ShadowTextPrimary)
-      }
-    },
-  ) {
-    SettingsContent(settings = settings, onUpdate = onUpdate)
+  var showHudEditor by remember { mutableStateOf(false) }
+
+  Box(modifier = Modifier.fillMaxSize()) {
+    MenuSubScreenScaffold(
+      title = "SETTINGS",
+      subtitle = "All audio, control, camera, and gameplay preferences apply and save immediately",
+      screenTag = "settings_screen",
+      onBack = onBack,
+      trailingAction = {
+        OutlinedButton(
+          onClick = { onUpdate { GameSettings() } },
+          modifier = Modifier.height(48.dp).testTag("settings_reset_button"),
+          shape = RoundedCornerShape(8.dp),
+        ) {
+          Text("RESET DEFAULTS", style = MaterialTheme.typography.labelLarge, color = ShadowTextPrimary)
+        }
+      },
+    ) {
+      SettingsContent(
+        settings = settings,
+        onUpdate = onUpdate,
+        onCustomizeHud = { showHudEditor = true },
+      )
+    }
+
+    if (showHudEditor) {
+      HudEditorOverlay(
+        initialSettings = settings,
+        onSave = { newLayout, newOpacity ->
+          onUpdate {
+            it.copy(
+              hudLayout = newLayout,
+              controlOpacity = newOpacity,
+            )
+          }
+          showHudEditor = false
+        },
+        onCancel = { showHudEditor = false },
+      )
+    }
   }
 }
 
@@ -537,6 +565,7 @@ fun SettingsScreen(
 fun SettingsContent(
   settings: GameSettings,
   onUpdate: ((GameSettings) -> GameSettings) -> Unit,
+  onCustomizeHud: (() -> Unit)? = null,
 ) {
   Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
     // Column 1: Gameplay & Display
@@ -586,6 +615,16 @@ fun SettingsContent(
     // Column 2: Audio & Controls
     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       SettingsGroupHeader("AUDIO & CONTROLS")
+      if (onCustomizeHud != null) {
+        Button(
+          onClick = onCustomizeHud,
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_customize_hud_button"),
+          shape = RoundedCornerShape(8.dp),
+          colors = ButtonDefaults.buttonColors(containerColor = ShadowCrimson, contentColor = Color.White),
+        ) {
+          Text("CUSTOMIZE HUD", style = MaterialTheme.typography.labelLarge)
+        }
+      }
       TacticalSliderSetting("Master Volume", settings.masterVolume, 0f..1f, tag = "slider_master_volume") { v -> onUpdate { it.copy(masterVolume = v) } }
       TacticalSliderSetting("SFX Volume", settings.sfxVolume, 0f..1f, tag = "slider_sfx_volume") { v -> onUpdate { it.copy(sfxVolume = v) } }
       TacticalSliderSetting("Music Volume", settings.musicVolume, 0f..1f, tag = "slider_music_volume") { v -> onUpdate { it.copy(musicVolume = v) } }

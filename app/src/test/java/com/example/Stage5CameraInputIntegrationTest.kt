@@ -314,6 +314,8 @@ class Stage5CameraInputIntegrationTest {
       down(pointerId = 0, center)
       moveBy(pointerId = 0, Offset(45f, 0f))
     }
+    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("ctrl_sprint").performTouchInput { down(pointerId = 1, center) }
     composeRule.onNodeWithTag("ctrl_jump").performTouchInput { down(pointerId = 2, center) }
     composeRule.onNodeWithTag("ctrl_attack").performTouchInput { down(pointerId = 3, center); up(pointerId = 3) }
@@ -383,6 +385,7 @@ class Stage5CameraInputIntegrationTest {
               controlScale = 1.0f,
               controlOpacity = 1.0f,
               isEnergyEquipped = false,
+              hudLayout = com.example.game.model.CustomHudLayout.preset(com.example.game.model.ControlLayoutPreset.LARGE),
             )
           }
         }
@@ -428,6 +431,7 @@ class Stage5CameraInputIntegrationTest {
             controlOpacity = 0.85f,
             isEnergyEquipped = true,
             throwableAmmo = 3,
+            hudLayout = com.example.game.model.CustomHudLayout.preset(com.example.game.model.ControlLayoutPreset.LARGE),
           )
         }
       }
@@ -496,6 +500,8 @@ class Stage5CameraInputIntegrationTest {
 
     // Hold joystick (p0) & sprint (p1) then tap pause with independent pointer (p2) -> must clear held input immediately
     composeRule.onNodeWithTag("ctrl_joystick").performTouchInput { down(pointerId = 0, center); moveBy(pointerId = 0, Offset(45f, 0f)) }
+    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("ctrl_sprint").performTouchInput { down(pointerId = 1, center) }
     repeat(2) { composeRule.mainClock.advanceTimeByFrame() }
     composeRule.onNodeWithTag("hud_pause_button").assertIsDisplayed().performTouchInput {

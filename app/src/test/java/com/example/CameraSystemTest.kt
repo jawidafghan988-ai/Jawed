@@ -145,7 +145,7 @@ class CameraSystemTest {
     engine.enemies.addAll(listOf(e1, e2, e3))
 
     stepFixed(45)
-    assertTrue("Multiple approaching enemies should trigger subtle zoom out (${engine.camZoom})", engine.camZoom < 0.96f)
+    assertTrue("Multiple approaching enemies should trigger subtle zoom out (${engine.camZoom})", engine.camZoom < 0.81f)
     assertTrue("Camera X should frame player and enemies together", normalizedScreenX(engine.px) in 0.20f..0.75f)
 
     // Clear enemies -> zoom recovers back toward 1.0f
@@ -158,7 +158,7 @@ class CameraSystemTest {
     engine.enemies.clear()
     engine.enemies.add(boss)
     stepFixed(50)
-    assertTrue("Boss encounter should widen framing (${engine.camZoom})", engine.camZoom <= 0.88f)
+    assertTrue("Boss encounter should widen framing (${engine.camZoom})", engine.camZoom <= 0.75f)
     assertTrue("Player must remain clearly visible during boss framing", normalizedScreenX(engine.px) in 0.18f..0.82f)
   }
 
@@ -273,7 +273,7 @@ class CameraSystemTest {
     threat.aiState = EnemyAIState.CHASE
     engine.enemies.add(threat)
     stepFixed(30)
-    assertTrue("Camera should maintain readable default zoom near 1.0f for solo enemy", engine.camZoom >= 0.96f)
+    assertTrue("Camera should maintain readable default zoom near 0.85f for solo enemy", engine.camZoom >= 0.83f)
     assertTrue("Player must remain clearly visible on screen", normalizedScreenX(engine.px) in 0.25f..0.55f)
   }
 }

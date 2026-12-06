@@ -104,6 +104,7 @@ fun PauseModal(
   onRestartCheckpoint: () -> Unit,
   onRestartChapter: () -> Unit,
   onOpenSettings: () -> Unit,
+  onCustomizeHud: () -> Unit = {},
   onMainMenu: () -> Unit,
 ) {
   ModalScrim(onDismiss = onResume) {
@@ -156,6 +157,10 @@ fun PauseModal(
         onClick = onRestartCheckpoint,
         modifier = Modifier.weight(1f).height(48.dp).testTag("pause_checkpoint_button"),
       ) { Text("CHECKPOINT", style = MaterialTheme.typography.labelLarge) }
+      OutlinedButton(
+        onClick = onCustomizeHud,
+        modifier = Modifier.weight(1f).height(48.dp).testTag("pause_customize_hud_button"),
+      ) { Text("CUSTOMIZE HUD", style = MaterialTheme.typography.labelLarge, color = ShadowCyan) }
     }
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -277,6 +282,7 @@ private fun StatRow(label: String, value: String, valueColor: Color) {
 fun SettingsModal(
   settings: GameSettings,
   onUpdate: ((GameSettings) -> GameSettings) -> Unit,
+  onCustomizeHud: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   ModalScrim(onDismiss = onDismiss) {
@@ -302,7 +308,7 @@ fun SettingsModal(
       }
     }
     Spacer(Modifier.height(6.dp))
-    SettingsContent(settings = settings, onUpdate = onUpdate)
+    SettingsContent(settings = settings, onUpdate = onUpdate, onCustomizeHud = onCustomizeHud)
   }
 }
 

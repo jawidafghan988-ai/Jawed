@@ -1,8 +1,12 @@
 package com.example.game.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,8 +16,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -24,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -31,6 +36,7 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsMartialArts
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -56,12 +62,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.game.engine.InputState
+import com.example.game.model.CustomHudLayout
+import com.example.game.model.HudControlId
 import com.example.ui.theme.ShadowAmber
 import com.example.ui.theme.ShadowBorder
 import com.example.ui.theme.ShadowCrimson
 import com.example.ui.theme.ShadowCyan
 import com.example.ui.theme.ShadowObsidian
+import com.example.ui.theme.ShadowSurface
+import com.example.ui.theme.ShadowTextMuted
 import com.example.ui.theme.ShadowTextPrimary
+import com.example.ui.theme.ShadowTextSecondary
 import kotlin.math.hypot
 
 private const val JOYSTICK_DEAD_ZONE = 0.09f
@@ -73,148 +84,325 @@ fun TouchControlsOverlay(
   controlOpacity: Float,
   isEnergyEquipped: Boolean,
   throwableAmmo: Int = 3,
+  energyAmmo: Int = 4,
+  interactionAvailable: Boolean = false,
+  hudLayout: CustomHudLayout = CustomHudLayout(),
   modifier: Modifier = Modifier,
 ) {
+  var utilityExpanded by remember { mutableStateOf(false) }
+
   DisposableEffect(input) {
     onDispose {
+      utilityExpanded = false
       input.resetAll()
     }
   }
 
-  BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-    val fitH = if (maxHeight < 395.dp) (maxHeight.value / 395f).coerceIn(0.84f, 1.0f) else 1.0f
-    val fitW = if (maxWidth < 685.dp) (maxWidth.value / 685f).coerceIn(0.76f, 1.0f) else 1.0f
-    val fitScale = minOf(fitH, fitW)
-    val effScale = (controlScale * fitScale).coerceAtMost(if (maxWidth < 685.dp) 1.05f else 1.35f)
-    val minBtn = if (maxWidth >= 600.dp) 48f else 44f
-    val joySize = (120f * effScale).coerceAtLeast(94f).dp
-    val btnSize = (48f * effScale).coerceAtLeast(minBtn).dp
-    val primaryBtn = (56f * effScale).coerceAtLeast(52f).dp
-    val gap = if (maxHeight < 390.dp || maxWidth < 685.dp) 6.dp else 8.dp
+  val safeOpacity = controlOpacity.coerceIn(0.35f, 1.0f)
+  val cleanLayout = remember(hudLayout) { hudLayout.sanitized() }
 
-    Row(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-          .padding(horizontal = 16.dp, vertical = 8.dp)
-          .alpha(controlOpacity),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.Bottom,
-    ) {
-      // Bottom-Left: Virtual Analog Joystick + Sprint Pill
-      Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(gap)) {
-        VirtualJoystick(
-          size = joySize,
-          onAxisChange = { ax, ay ->
-            input.joystickX = ax
-            input.joystickY = ay
-          },
-        )
-        HoldControlButton(
-          tag = "ctrl_sprint",
-          icon = Icons.AutoMirrored.Filled.DirectionsRun,
-          label = "SPRINT",
-          contentDesc = "Sprint",
-          size = btnSize,
-          accent = ShadowCyan,
-          onPressChange = { pressed -> input.sprint = pressed },
-        )
+  BoxWithConstraints(
+    modifier =
+      modifier
+        .fillMaxSize()
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
+  ) {
+    val fitH = if (maxHeight < 395.dp) (maxHeight.value / 395f).coerceIn(0.84f, 1.0f) else 1.0f
+    val fitW = if (maxWidth < 685.dp) (maxWidth.value / 685f).coerceIn(0.80f, 1.0f) else 1.0f
+    val fitScale = minOf(fitH, fitW)
+    val clampedGlobalScale = controlScale.coerceIn(0.75f, 1.35f)
+
+    fun sizeFor(id: HudControlId): Dp {
+      val itemScale = cleanLayout.configFor(id).scale
+      val rawDp = id.baseDp * clampedGlobalScale * itemScale * fitScale
+      val minDp = if (id == HudControlId.JOYSTICK) 92f else 48f
+      val maxDp = if (id == HudControlId.JOYSTICK) 156f else 94f
+      return rawDp.coerceIn(minDp, maxDp).dp
+    }
+
+    fun topLeftFor(id: HudControlId, sizeDp: Dp): Pair<Dp, Dp> {
+      val cfg = cleanLayout.configFor(id)
+      val half = sizeDp * 0.5f
+      val minCenterX = 8.dp + half
+      val maxCenterX = (maxWidth - 8.dp - half).coerceAtLeast(minCenterX)
+      val minCenterY = (74.dp + half).coerceAtMost((maxHeight - 8.dp - half).coerceAtLeast(half))
+      val maxCenterY = (maxHeight - 6.dp - half).coerceAtLeast(minCenterY)
+      val cx = (maxWidth * cfg.posXRatio).coerceIn(minCenterX, maxCenterX)
+      val cy = (maxHeight * cfg.posYRatio).coerceIn(minCenterY, maxCenterY)
+      return (cx - half) to (cy - half)
+    }
+
+    // Determine which controls appear directly on screen vs inside the compact Utility Pod
+    val directlyVisibleIds =
+      remember(cleanLayout, interactionAvailable) {
+        HudControlId.entries.filter { id ->
+          val cfg = cleanLayout.configFor(id)
+          id.isEssential || cfg.visible || (id == HudControlId.INTERACT && interactionAvailable)
+        }
+      }
+    val utilityDrawerIds =
+      remember(cleanLayout, interactionAvailable) {
+        listOf(
+          HudControlId.SPRINT,
+          HudControlId.HEAVY,
+          HudControlId.WEAPON_ACTION,
+          HudControlId.THROW,
+          HudControlId.INTERACT,
+        ).filter { id ->
+          val cfg = cleanLayout.configFor(id)
+          !cfg.visible && !(id == HudControlId.INTERACT && interactionAvailable)
+        }
       }
 
-      // Bottom-Right: Thumb-Ergonomic Action Arc
-      Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(gap)) {
-        // Top secondary arc: Throw, Weapon Action, Interact, Block, Dodge, Heavy
-        Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
-          TapControlButton(
-            tag = "ctrl_throw",
-            icon = Icons.Filled.LocalFireDepartment,
-            label = "THW $throwableAmmo",
-            contentDesc = "Throw Charge",
-            size = btnSize,
-            accent = ShadowAmber,
-            onTap = { input.triggerThrow() },
-          )
-          TapControlButton(
-            tag = "ctrl_weapon_action",
-            icon = Icons.Filled.FlashOn,
-            label = if (isEnergyEquipped) "FIRE" else "WEP",
-            contentDesc = "Weapon Action",
-            size = btnSize,
-            accent = Color(0xFFA855F7),
-            onTap = { input.triggerWeaponAction() },
-          )
-          TapControlButton(
-            tag = "ctrl_interact",
-            icon = Icons.Filled.PanTool,
-            label = "ACT",
-            contentDesc = "Interact or Climb",
-            size = btnSize,
-            accent = ShadowCyan,
-            onTap = { input.triggerInteract() },
-          )
-          HoldControlButton(
-            tag = "ctrl_block",
-            icon = Icons.Filled.Shield,
-            label = "BLOCK",
-            contentDesc = "Block or Parry",
-            size = btnSize,
-            accent = Color(0xFF38BDF8),
-            onPressChange = { pressed ->
-              if (pressed) input.triggerBlockStart() else input.triggerBlockEnd()
+    // Render all active on-screen controls at their safe customized coordinates
+    directlyVisibleIds.forEach { id ->
+      val sizeDp = sizeFor(id)
+      val (xDp, yDp) = topLeftFor(id, sizeDp)
+      val posMod = Modifier.offset(x = xDp, y = yDp).alpha(safeOpacity)
+      when (id) {
+        HudControlId.JOYSTICK ->
+          VirtualJoystick(
+            size = sizeDp,
+            modifier = posMod,
+            onAxisChange = { ax, ay ->
+              input.joystickX = ax
+              input.joystickY = ay
             },
           )
+        HudControlId.ATTACK ->
           TapControlButton(
-            tag = "ctrl_dodge",
-            icon = Icons.Filled.Bolt,
-            label = "DODGE",
-            contentDesc = "Dodge Dash",
-            size = btnSize,
-            accent = ShadowAmber,
-            onTap = { input.triggerDodge() },
-          )
-          TapControlButton(
-            tag = "ctrl_heavy",
+            tag = id.tag,
             icon = Icons.Filled.SportsMartialArts,
-            label = "HEAVY",
-            contentDesc = "Heavy Attack",
-            size = btnSize,
-            accent = ShadowCrimson,
-            onTap = { input.triggerHeavyAttack() },
-          )
-        }
-
-        // Primary lower arc: Slide, Attack, Jump
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
-          TapControlButton(
-            tag = "ctrl_slide",
-            icon = Icons.Filled.KeyboardArrowDown,
-            label = "SLIDE",
-            contentDesc = "Slide or Vault",
-            size = btnSize * 1.06f,
-            accent = ShadowAmber,
-            onTap = { input.triggerParkour() },
-          )
-          TapControlButton(
-            tag = "ctrl_attack",
-            icon = Icons.Filled.SportsMartialArts,
-            label = "ATTACK",
+            label = "ATK",
             contentDesc = "Light Attack",
-            size = primaryBtn,
+            size = sizeDp,
             accent = ShadowCrimson,
+            isCircular = true,
+            modifier = posMod,
             onTap = { input.triggerLightAttack() },
           )
+        HudControlId.JUMP ->
           HoldControlButton(
-            tag = "ctrl_jump",
+            tag = id.tag,
             icon = Icons.Filled.KeyboardArrowUp,
             label = "JUMP",
             contentDesc = "Jump",
-            size = primaryBtn * 1.08f,
+            size = sizeDp,
             accent = ShadowCyan,
+            modifier = posMod,
             onPressChange = { pressed ->
               if (pressed) input.triggerJump() else input.releaseJump()
             },
           )
+        HudControlId.DODGE ->
+          TapControlButton(
+            tag = id.tag,
+            icon = Icons.Filled.Bolt,
+            label = "DODGE",
+            contentDesc = "Dodge Dash",
+            size = sizeDp,
+            accent = ShadowAmber,
+            modifier = posMod,
+            onTap = { input.triggerDodge() },
+          )
+        HudControlId.BLOCK ->
+          HoldControlButton(
+            tag = id.tag,
+            icon = Icons.Filled.Shield,
+            label = "GUARD",
+            contentDesc = "Block or Parry",
+            size = sizeDp,
+            accent = Color(0xFF38BDF8),
+            modifier = posMod,
+            onPressChange = { pressed ->
+              if (pressed) input.triggerBlockStart() else input.triggerBlockEnd()
+            },
+          )
+        HudControlId.SLIDE ->
+          TapControlButton(
+            tag = id.tag,
+            icon = Icons.Filled.KeyboardArrowDown,
+            label = "SLIDE",
+            contentDesc = "Slide or Vault",
+            size = sizeDp,
+            accent = ShadowAmber,
+            modifier = posMod,
+            onTap = { input.triggerParkour() },
+          )
+        HudControlId.INTERACT ->
+          TapControlButton(
+            tag = id.tag,
+            icon = Icons.Filled.PanTool,
+            label = "ACT",
+            contentDesc = "Interact or Climb",
+            size = sizeDp,
+            accent = ShadowCyan,
+            highlighted = interactionAvailable,
+            modifier = posMod,
+            onTap = { input.triggerInteract() },
+          )
+        HudControlId.HEAVY ->
+          TapControlButton(
+            tag = id.tag,
+            icon = Icons.Filled.SportsMartialArts,
+            label = "HEAVY",
+            contentDesc = "Heavy Attack",
+            size = sizeDp,
+            accent = ShadowCrimson,
+            modifier = posMod,
+            onTap = { input.triggerHeavyAttack() },
+          )
+        HudControlId.WEAPON_ACTION ->
+          TapControlButton(
+            tag = id.tag,
+            icon = Icons.Filled.FlashOn,
+            label = if (isEnergyEquipped) (if (energyAmmo > 0) "ARC $energyAmmo" else "LOW") else "WEP",
+            contentDesc = "Weapon Action",
+            size = sizeDp,
+            accent = Color(0xFFA855F7),
+            enabled = !isEnergyEquipped || energyAmmo > 0,
+            modifier = posMod,
+            onTap = { input.triggerWeaponAction() },
+          )
+        HudControlId.THROW ->
+          TapControlButton(
+            tag = id.tag,
+            icon = Icons.Filled.LocalFireDepartment,
+            label = if (throwableAmmo > 0) "CHG $throwableAmmo" else "CHG 0",
+            contentDesc = "Throw Charge",
+            size = sizeDp,
+            accent = ShadowAmber,
+            enabled = throwableAmmo > 0,
+            modifier = posMod,
+            onTap = { input.triggerThrow() },
+          )
+        HudControlId.SPRINT ->
+          HoldControlButton(
+            tag = id.tag,
+            icon = Icons.AutoMirrored.Filled.DirectionsRun,
+            label = "SPRINT",
+            contentDesc = "Sprint",
+            size = sizeDp,
+            accent = ShadowCyan,
+            modifier = posMod,
+            onPressChange = { pressed -> input.sprint = pressed },
+          )
+      }
+    }
+
+    // Compact Expandable Utility Pod for secondary actions when hidden from main canvas
+    if (utilityDrawerIds.isNotEmpty()) {
+      val podTopY = (maxHeight * 0.30f).coerceIn(72.dp, (maxHeight - 170.dp).coerceAtLeast(72.dp))
+      Row(
+        modifier =
+          Modifier
+            .align(Alignment.TopEnd)
+            .offset(x = (-10).dp, y = podTopY)
+            .alpha(safeOpacity),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        AnimatedVisibility(
+          visible = utilityExpanded,
+          enter = fadeIn(),
+          exit = fadeOut(),
+        ) {
+          Row(
+            modifier =
+              Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(ShadowObsidian.copy(alpha = 0.88f))
+                .border(1.dp, ShadowBorder, RoundedCornerShape(14.dp))
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .testTag("ctrl_utility_drawer"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            utilityDrawerIds.forEach { id ->
+              when (id) {
+                HudControlId.SPRINT ->
+                  HoldControlButton(
+                    tag = id.tag,
+                    icon = Icons.AutoMirrored.Filled.DirectionsRun,
+                    label = "SPRINT",
+                    contentDesc = "Sprint",
+                    size = 48.dp,
+                    accent = ShadowCyan,
+                    onPressChange = { pressed -> input.sprint = pressed },
+                  )
+                HudControlId.HEAVY ->
+                  TapControlButton(
+                    tag = id.tag,
+                    icon = Icons.Filled.SportsMartialArts,
+                    label = "HEAVY",
+                    contentDesc = "Heavy Attack",
+                    size = 48.dp,
+                    accent = ShadowCrimson,
+                    onTap = { input.triggerHeavyAttack() },
+                  )
+                HudControlId.WEAPON_ACTION ->
+                  TapControlButton(
+                    tag = id.tag,
+                    icon = Icons.Filled.FlashOn,
+                    label = if (isEnergyEquipped) (if (energyAmmo > 0) "ARC $energyAmmo" else "LOW") else "WEP",
+                    contentDesc = "Weapon Action",
+                    size = 48.dp,
+                    accent = Color(0xFFA855F7),
+                    enabled = !isEnergyEquipped || energyAmmo > 0,
+                    onTap = { input.triggerWeaponAction() },
+                  )
+                HudControlId.THROW ->
+                  TapControlButton(
+                    tag = id.tag,
+                    icon = Icons.Filled.LocalFireDepartment,
+                    label = if (throwableAmmo > 0) "CHG $throwableAmmo" else "CHG 0",
+                    contentDesc = "Throw Charge",
+                    size = 48.dp,
+                    accent = ShadowAmber,
+                    enabled = throwableAmmo > 0,
+                    onTap = { input.triggerThrow() },
+                  )
+                HudControlId.INTERACT ->
+                  TapControlButton(
+                    tag = id.tag,
+                    icon = Icons.Filled.PanTool,
+                    label = "ACT",
+                    contentDesc = "Interact or Climb",
+                    size = 48.dp,
+                    accent = ShadowCyan,
+                    onTap = { input.triggerInteract() },
+                  )
+                else -> Unit
+              }
+            }
+          }
+        }
+
+        Box(
+          modifier =
+            Modifier
+              .size(48.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(if (utilityExpanded) ShadowCrimson.copy(alpha = 0.34f) else ShadowSurface.copy(alpha = 0.86f))
+              .border(1.2.dp, if (utilityExpanded) ShadowCrimson else ShadowBorder, RoundedCornerShape(12.dp))
+              .clickable { utilityExpanded = !utilityExpanded }
+              .testTag("ctrl_utility_toggle"),
+          contentAlignment = Alignment.Center,
+        ) {
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+              imageVector = if (utilityExpanded) Icons.Filled.Close else Icons.Filled.Tune,
+              contentDescription = if (utilityExpanded) "Collapse Extra Controls" else "Expand Extra Controls",
+              tint = if (utilityExpanded) Color.White else ShadowTextSecondary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = if (utilityExpanded) "LESS" else "MORE",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 10.sp, letterSpacing = 0.sp),
+              color = ShadowTextPrimary,
+              maxLines = 1,
+            )
+          }
         }
       }
     }
@@ -224,6 +412,7 @@ fun TouchControlsOverlay(
 @Composable
 private fun VirtualJoystick(
   size: Dp,
+  modifier: Modifier = Modifier,
   onAxisChange: (Float, Float) -> Unit,
 ) {
   var knobOffset by remember { mutableStateOf(Offset.Zero) }
@@ -240,7 +429,7 @@ private fun VirtualJoystick(
 
   Box(
     modifier =
-      Modifier
+      modifier
         .size(size)
         .clip(CircleShape)
         .testTag("ctrl_joystick")
@@ -272,9 +461,7 @@ private fun VirtualJoystick(
                   val clamped = minOf(dist, maxTravel)
                   val dirX = dx / dist
                   val dirY = dy / dist
-                  val nx = dirX * clamped
-                  val ny = dirY * clamped
-                  knobOffset = Offset(nx, ny)
+                  knobOffset = Offset(dirX * clamped, dirY * clamped)
 
                   val rawNorm = (clamped / maxTravel).coerceIn(0f, 1f)
                   if (rawNorm <= JOYSTICK_DEAD_ZONE) {
@@ -301,17 +488,27 @@ private fun VirtualJoystick(
     Canvas(modifier = Modifier.fillMaxSize()) {
       val center = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
       val r = this.size.width * 0.46f
-      drawCircle(Color(0xB806080C), radius = r, center = center)
+      drawCircle(Color(0xBC050608), radius = r, center = center)
       drawCircle(
-        color = if (active) ShadowCyan else ShadowBorder,
+        color = if (active) ShadowCrimson else ShadowBorder,
         radius = r,
         center = center,
-        style = Stroke(width = if (active) 3.2f else 1.8f),
+        style = Stroke(width = if (active) 3.0f else 1.8f),
       )
-      drawCircle(ShadowCyan.copy(alpha = if (active) 0.24f else 0.12f), radius = r * 0.34f, center = center, style = Stroke(width = 1.5f))
+      drawCircle(
+        color = if (active) ShadowCyan.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.10f),
+        radius = r * 0.36f,
+        center = center,
+        style = Stroke(width = 1.4f),
+      )
       val knobPos = center + knobOffset
-      drawCircle(if (active) ShadowCyan.copy(alpha = 0.88f) else Color(0xFF283244), radius = r * 0.35f, center = knobPos)
-      drawCircle(Color.White.copy(alpha = 0.55f), radius = r * 0.35f, center = knobPos, style = Stroke(width = 1.8f))
+      drawCircle(if (active) ShadowCrimson.copy(alpha = 0.90f) else Color(0xFF1F2735), radius = r * 0.34f, center = knobPos)
+      drawCircle(
+        color = if (active) Color.White.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.40f),
+        radius = r * 0.34f,
+        center = knobPos,
+        style = Stroke(width = 1.8f),
+      )
     }
   }
 }
@@ -324,6 +521,7 @@ private fun HoldControlButton(
   size: Dp,
   accent: Color,
   label: String? = null,
+  modifier: Modifier = Modifier,
   onPressChange: (Boolean) -> Unit,
 ) {
   var isPressed by remember { mutableStateOf(false) }
@@ -340,13 +538,13 @@ private fun HoldControlButton(
 
   Box(
     modifier =
-      Modifier
+      modifier
         .size(size)
         .clip(CircleShape)
-        .background(if (isPressed) accent.copy(alpha = 0.38f) else ShadowObsidian.copy(alpha = 0.78f))
+        .background(if (isPressed) accent.copy(alpha = 0.42f) else ShadowObsidian.copy(alpha = 0.80f))
         .border(
-          width = if (isPressed) 2.dp else 1.2.dp,
-          color = if (isPressed) accent else accent.copy(alpha = 0.48f),
+          width = if (isPressed) 2.2.dp else 1.2.dp,
+          color = if (isPressed) accent else accent.copy(alpha = 0.52f),
           shape = CircleShape,
         )
         .testTag(tag)
@@ -382,7 +580,7 @@ private fun HoldControlButton(
         imageVector = icon,
         contentDescription = contentDesc,
         tint = if (isPressed) Color.White else accent,
-        modifier = Modifier.size(19.dp),
+        modifier = Modifier.size((size.value * 0.36f).coerceIn(17f, 24f).dp),
       )
       if (label != null) {
         Text(
@@ -405,10 +603,15 @@ private fun TapControlButton(
   contentDesc: String,
   size: Dp,
   accent: Color,
+  isCircular: Boolean = false,
+  enabled: Boolean = true,
+  highlighted: Boolean = false,
+  modifier: Modifier = Modifier,
   onTap: () -> Unit,
 ) {
   var isPressed by remember { mutableStateOf(false) }
   val latestOnTap by rememberUpdatedState(onTap)
+  val latestEnabled by rememberUpdatedState(enabled)
 
   DisposableEffect(Unit) {
     onDispose {
@@ -416,17 +619,29 @@ private fun TapControlButton(
     }
   }
 
+  val shape = if (isCircular) CircleShape else RoundedCornerShape(14.dp)
+  val borderColor =
+    when {
+      !enabled -> ShadowBorder.copy(alpha = 0.55f)
+      isPressed -> accent
+      highlighted -> Color.White
+      else -> accent.copy(alpha = 0.54f)
+    }
+  val bgColor =
+    when {
+      !enabled -> ShadowObsidian.copy(alpha = 0.45f)
+      isPressed -> accent.copy(alpha = 0.44f)
+      highlighted -> accent.copy(alpha = 0.24f)
+      else -> ShadowObsidian.copy(alpha = 0.80f)
+    }
+
   Box(
     modifier =
-      Modifier
+      modifier
         .size(size)
-        .clip(RoundedCornerShape(14.dp))
-        .background(if (isPressed) accent.copy(alpha = 0.40f) else ShadowObsidian.copy(alpha = 0.78f))
-        .border(
-          width = if (isPressed) 2.dp else 1.2.dp,
-          color = if (isPressed) accent else accent.copy(alpha = 0.50f),
-          shape = RoundedCornerShape(14.dp),
-        )
+        .clip(shape)
+        .background(bgColor)
+        .border(width = if (isPressed || highlighted) 2.2.dp else 1.2.dp, color = borderColor, shape = shape)
         .testTag(tag)
         .pointerInput(Unit) {
           awaitPointerEventScope {
@@ -438,7 +653,9 @@ private fun TapControlButton(
                 if (freshDown != null) {
                   activePointerId = freshDown.id
                   isPressed = true
-                  latestOnTap()
+                  if (latestEnabled) {
+                    latestOnTap()
+                  }
                   freshDown.consume()
                 }
               } else {
@@ -458,14 +675,19 @@ private fun TapControlButton(
       Icon(
         imageVector = icon,
         contentDescription = contentDesc,
-        tint = if (isPressed) Color.White else accent,
-        modifier = Modifier.size(19.dp),
+        tint =
+          when {
+            !enabled -> ShadowTextMuted
+            isPressed -> Color.White
+            else -> accent
+          },
+        modifier = Modifier.size((size.value * 0.36f).coerceIn(17f, 24f).dp),
       )
       Spacer(Modifier.height(1.dp))
       Text(
         text = label,
         style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 10.sp, letterSpacing = 0.sp),
-        color = ShadowTextPrimary,
+        color = if (enabled) ShadowTextPrimary else ShadowTextMuted,
         maxLines = 1,
         softWrap = false,
       )

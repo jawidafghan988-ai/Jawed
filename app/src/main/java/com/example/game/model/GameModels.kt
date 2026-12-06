@@ -350,6 +350,129 @@ enum class GraphicsQuality(val label: String, val maxParticles: Int, val rainEna
   HIGH("High", 140, true, true, true),
 }
 
+enum class HudControlId(
+  val tag: String,
+  val displayName: String,
+  val isEssential: Boolean,
+  val baseDp: Float,
+) {
+  JOYSTICK("ctrl_joystick", "Joystick", isEssential = true, baseDp = 114f),
+  ATTACK("ctrl_attack", "Attack", isEssential = true, baseDp = 62f),
+  JUMP("ctrl_jump", "Jump", isEssential = true, baseDp = 64f),
+  DODGE("ctrl_dodge", "Dodge", isEssential = false, baseDp = 50f),
+  BLOCK("ctrl_block", "Block", isEssential = false, baseDp = 50f),
+  SLIDE("ctrl_slide", "Slide", isEssential = false, baseDp = 50f),
+  INTERACT("ctrl_interact", "Interact", isEssential = false, baseDp = 50f),
+  HEAVY("ctrl_heavy", "Heavy", isEssential = false, baseDp = 50f),
+  WEAPON_ACTION("ctrl_weapon_action", "Weapon", isEssential = false, baseDp = 50f),
+  THROW("ctrl_throw", "Charge", isEssential = false, baseDp = 50f),
+  SPRINT("ctrl_sprint", "Sprint", isEssential = false, baseDp = 50f),
+}
+
+enum class ControlLayoutPreset(val label: String) {
+  DEFAULT("Default"),
+  COMPACT("Compact"),
+  LARGE("Large"),
+  CUSTOM("Custom"),
+}
+
+data class ControlItemConfig(
+  val posXRatio: Float,
+  val posYRatio: Float,
+  val scale: Float = 1.0f,
+  val visible: Boolean = true,
+) {
+  fun sanitized(id: HudControlId): ControlItemConfig {
+    val safeX = if (posXRatio.isFinite()) posXRatio.coerceIn(0.06f, 0.94f) else 0.5f
+    val safeY = if (posYRatio.isFinite()) posYRatio.coerceIn(0.24f, 0.90f) else 0.75f
+    val safeScale = if (scale.isFinite()) scale.coerceIn(0.75f, 1.35f) else 1.0f
+    return ControlItemConfig(
+      posXRatio = safeX,
+      posYRatio = safeY,
+      scale = safeScale,
+      visible = if (id.isEssential) true else visible,
+    )
+  }
+}
+
+data class CustomHudLayout(
+  val preset: ControlLayoutPreset = ControlLayoutPreset.DEFAULT,
+  val items: Map<HudControlId, ControlItemConfig> = defaultItemsFor(ControlLayoutPreset.DEFAULT),
+) {
+  fun configFor(id: HudControlId): ControlItemConfig {
+    val fallback = defaultItemsFor(ControlLayoutPreset.DEFAULT).getValue(id)
+    return (items[id] ?: fallback).sanitized(id)
+  }
+
+  fun sanitized(): CustomHudLayout {
+    val cleanMap = HudControlId.entries.associateWith { id -> configFor(id) }
+    return copy(items = cleanMap)
+  }
+
+  fun withUpdatedItem(
+    id: HudControlId,
+    transform: (ControlItemConfig) -> ControlItemConfig,
+  ): CustomHudLayout {
+    val next = transform(configFor(id)).sanitized(id)
+    val nextMap = HudControlId.entries.associateWith { key -> if (key == id) next else configFor(key) }
+    return CustomHudLayout(preset = ControlLayoutPreset.CUSTOM, items = nextMap)
+  }
+
+  companion object {
+    fun preset(preset: ControlLayoutPreset): CustomHudLayout {
+      val resolved = if (preset == ControlLayoutPreset.CUSTOM) ControlLayoutPreset.DEFAULT else preset
+      return CustomHudLayout(preset = resolved, items = defaultItemsFor(resolved))
+    }
+
+    fun defaultItemsFor(preset: ControlLayoutPreset): Map<HudControlId, ControlItemConfig> =
+      when (preset) {
+        ControlLayoutPreset.COMPACT ->
+          mapOf(
+            HudControlId.JOYSTICK to ControlItemConfig(0.11f, 0.78f, scale = 0.88f, visible = true),
+            HudControlId.ATTACK to ControlItemConfig(0.81f, 0.81f, scale = 0.88f, visible = true),
+            HudControlId.JUMP to ControlItemConfig(0.92f, 0.78f, scale = 0.88f, visible = true),
+            HudControlId.DODGE to ControlItemConfig(0.72f, 0.76f, scale = 0.88f, visible = true),
+            HudControlId.BLOCK to ControlItemConfig(0.81f, 0.62f, scale = 0.88f, visible = true),
+            HudControlId.SLIDE to ControlItemConfig(0.92f, 0.60f, scale = 0.88f, visible = true),
+            HudControlId.INTERACT to ControlItemConfig(0.71f, 0.59f, scale = 0.88f, visible = false),
+            HudControlId.HEAVY to ControlItemConfig(0.62f, 0.80f, scale = 0.88f, visible = false),
+            HudControlId.WEAPON_ACTION to ControlItemConfig(0.61f, 0.63f, scale = 0.88f, visible = false),
+            HudControlId.THROW to ControlItemConfig(0.52f, 0.79f, scale = 0.88f, visible = false),
+            HudControlId.SPRINT to ControlItemConfig(0.24f, 0.83f, scale = 0.88f, visible = false),
+          )
+        ControlLayoutPreset.LARGE ->
+          mapOf(
+            HudControlId.JOYSTICK to ControlItemConfig(0.13f, 0.75f, scale = 1.18f, visible = true),
+            HudControlId.ATTACK to ControlItemConfig(0.78f, 0.81f, scale = 1.18f, visible = true),
+            HudControlId.JUMP to ControlItemConfig(0.91f, 0.74f, scale = 1.18f, visible = true),
+            HudControlId.DODGE to ControlItemConfig(0.67f, 0.75f, scale = 1.08f, visible = true),
+            HudControlId.BLOCK to ControlItemConfig(0.77f, 0.57f, scale = 1.08f, visible = true),
+            HudControlId.SLIDE to ControlItemConfig(0.90f, 0.53f, scale = 1.08f, visible = true),
+            HudControlId.INTERACT to ControlItemConfig(0.65f, 0.54f, scale = 1.06f, visible = false),
+            HudControlId.HEAVY to ControlItemConfig(0.56f, 0.80f, scale = 1.06f, visible = true),
+            HudControlId.WEAPON_ACTION to ControlItemConfig(0.54f, 0.58f, scale = 1.06f, visible = false),
+            HudControlId.THROW to ControlItemConfig(0.45f, 0.78f, scale = 1.06f, visible = false),
+            HudControlId.SPRINT to ControlItemConfig(0.29f, 0.82f, scale = 1.08f, visible = true),
+          )
+        ControlLayoutPreset.DEFAULT,
+        ControlLayoutPreset.CUSTOM ->
+          mapOf(
+            HudControlId.JOYSTICK to ControlItemConfig(0.12f, 0.76f, scale = 1.0f, visible = true),
+            HudControlId.ATTACK to ControlItemConfig(0.80f, 0.80f, scale = 1.0f, visible = true),
+            HudControlId.JUMP to ControlItemConfig(0.92f, 0.76f, scale = 1.0f, visible = true),
+            HudControlId.DODGE to ControlItemConfig(0.70f, 0.74f, scale = 1.0f, visible = true),
+            HudControlId.BLOCK to ControlItemConfig(0.79f, 0.59f, scale = 1.0f, visible = true),
+            HudControlId.SLIDE to ControlItemConfig(0.91f, 0.56f, scale = 1.0f, visible = true),
+            HudControlId.INTERACT to ControlItemConfig(0.68f, 0.55f, scale = 1.0f, visible = false),
+            HudControlId.HEAVY to ControlItemConfig(0.60f, 0.78f, scale = 1.0f, visible = false),
+            HudControlId.WEAPON_ACTION to ControlItemConfig(0.58f, 0.59f, scale = 1.0f, visible = false),
+            HudControlId.THROW to ControlItemConfig(0.50f, 0.76f, scale = 1.0f, visible = false),
+            HudControlId.SPRINT to ControlItemConfig(0.26f, 0.82f, scale = 1.0f, visible = false),
+          )
+      }
+  }
+}
+
 data class GameSettings(
   val difficulty: Difficulty = Difficulty.NORMAL,
   val graphicsQuality: GraphicsQuality = GraphicsQuality.HIGH,
@@ -367,6 +490,7 @@ data class GameSettings(
   val subtitlesEnabled: Boolean = true,
   val combatAssist: Boolean = false,
   val debugPhysicsOverlay: Boolean = false,
+  val hudLayout: CustomHudLayout = CustomHudLayout(),
 )
 
 data class PlayerUpgrades(
@@ -440,6 +564,7 @@ data class HudSnapshot(
   val tutorialHeadline: String? = null,
   val tutorialDetail: String? = null,
   val interactionHint: String? = null,
+  val canInteract: Boolean = false,
   val bossName: String? = null,
   val bossHp: Float = 0f,
   val bossMaxHp: Float = 1f,

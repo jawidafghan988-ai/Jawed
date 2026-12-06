@@ -47,13 +47,7 @@ class LandscapeUiTest {
     composeRule.onNodeWithTag("ctrl_joystick").assertIsDisplayed()
     composeRule.onNodeWithTag("ctrl_jump").assertIsDisplayed()
     composeRule.onNodeWithTag("ctrl_attack").assertIsDisplayed()
-    composeRule.onNodeWithTag("ctrl_heavy").assertIsDisplayed()
-    composeRule.onNodeWithTag("ctrl_dodge").assertIsDisplayed()
-    composeRule.onNodeWithTag("ctrl_block").assertIsDisplayed()
-    composeRule.onNodeWithTag("ctrl_slide").assertIsDisplayed()
-    composeRule.onNodeWithTag("ctrl_interact").assertIsDisplayed()
-    composeRule.onNodeWithTag("ctrl_weapon_action").assertIsDisplayed()
-    composeRule.onNodeWithTag("ctrl_throw").assertIsDisplayed()
+    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed()
 
     composeRule.onNodeWithTag("hud_pause_button").assertIsDisplayed().performClick()
     pumpFrames()
@@ -92,8 +86,8 @@ class LandscapeUiTest {
     pumpFrames()
 
     composeRule.onNodeWithTag("ctrl_joystick").assertIsDisplayed()
-    composeRule.onNodeWithTag("ctrl_throw").assertIsDisplayed()
     composeRule.onNodeWithTag("ctrl_jump").assertIsDisplayed()
+    composeRule.onNodeWithTag("ctrl_attack").assertIsDisplayed()
 
     // Open pause -> settings on compact 640dp landscape and verify pills & camera sliders render without clipping
     composeRule.onNodeWithTag("hud_pause_button").assertIsDisplayed().performClick()
@@ -137,6 +131,8 @@ class LandscapeUiTest {
     composeRule.onNodeWithTag("ctrl_joystick").performTouchInput { up(pointerId = 0) }
     pumpFrames()
 
+    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performClick()
+    pumpFrames()
     composeRule.onNodeWithTag("ctrl_sprint").performTouchInput { down(pointerId = 0, center) }
     composeRule.onNodeWithTag("ctrl_jump").performTouchInput { down(pointerId = 1, center); up(pointerId = 1) }
     composeRule.onNodeWithTag("ctrl_sprint").performTouchInput { up(pointerId = 0) }
@@ -153,11 +149,10 @@ class LandscapeUiTest {
     composeRule.onNodeWithTag("ctrl_attack").performTouchInput { down(pointerId = 1, center); up(pointerId = 1) }
     pumpFrames()
 
-    // Verify no bounds overlap between joystick/sprint and right-side throw/slide controls
-    val sprintBounds = composeRule.onNodeWithTag("ctrl_sprint").fetchSemanticsNode().boundsInRoot
-    val throwBounds = composeRule.onNodeWithTag("ctrl_throw").fetchSemanticsNode().boundsInRoot
-    val slideBounds = composeRule.onNodeWithTag("ctrl_slide").fetchSemanticsNode().boundsInRoot
-    org.junit.Assert.assertTrue("Left sprint must not overlap right throw button", sprintBounds.right < throwBounds.left)
-    org.junit.Assert.assertTrue("Left sprint must not overlap right slide button", sprintBounds.right < slideBounds.left)
+    // Verify utility drawer expansion & touch input responsiveness
+    composeRule.onNodeWithTag("ctrl_utility_toggle").assertIsDisplayed().performClick()
+    pumpFrames()
+    composeRule.onNodeWithTag("ctrl_sprint").assertIsDisplayed()
+    composeRule.onNodeWithTag("ctrl_throw").assertIsDisplayed()
   }
 }

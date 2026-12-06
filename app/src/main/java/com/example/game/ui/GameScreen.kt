@@ -90,19 +90,24 @@ fun GameScreen(
   var frameDt by remember { mutableFloatStateOf(1f / 60f) }
   var showPause by remember { mutableStateOf(false) }
   var showSettings by remember { mutableStateOf(false) }
+  var showHudEditor by remember { mutableStateOf(false) }
   var showObjectives by remember { mutableStateOf(false) }
   var settingsVersion by remember { mutableLongStateOf(0L) }
   val focusRequester = remember { FocusRequester() }
   val haptic = LocalHapticFeedback.current
 
   BackHandler {
-    engine.input.resetAll()
-    engine.isPaused = true
-    showPause = true
+    if (showHudEditor) {
+      showHudEditor = false
+    } else {
+      engine.input.resetAll()
+      engine.isPaused = true
+      showPause = true
+    }
   }
 
-  LaunchedEffect(showPause, showSettings, hud.isDead, hud.isVictory) {
-    if (showPause || showSettings || hud.isDead || hud.isVictory) {
+  LaunchedEffect(showPause, showSettings, showHudEditor, hud.isDead, hud.isVictory) {
+    if (showPause || showSettings || showHudEditor || hud.isDead || hud.isVictory) {
       engine.input.resetAll()
     }
   }
@@ -188,6 +193,21 @@ fun GameScreen(
       @Suppress("UNUSED_VARIABLE")
       val tick = frameTick
       WorldRenderer.render(this, engine, animTimeSec, frameDt)
+    }
+
+    // Multi-touch Landscape Controls (layered behind Top-Corners HUD so top bar stays unoccluded)
+    if (!hud.introActive && !hud.isDead && !hud.isVictory && !showPause && !showSettings && !showHudEditor) {
+      TouchControlsOverlay(
+        input = engine.input,
+        controlScale = currentSettings.controlScale,
+        controlOpacity = currentSettings.controlOpacity,
+        isEnergyEquipped = hud.weapon == WeaponType.ENERGY_WEAPON,
+        throwableAmmo = hud.throwableAmmo,
+        energyAmmo = hud.energyAmmo,
+        interactionAvailable = hud.canInteract,
+        hudLayout = currentSettings.hudLayout,
+        modifier = Modifier.align(Alignment.BottomCenter),
+      )
     }
 
     // Landscape Top-Corners HUD
@@ -454,25 +474,34 @@ fun GameScreen(
           ) { Text(if (hud.introStep < (engine.introSlides.size - 1).coerceAtLeast(0)) "NEXT" else "DEPLOY", style = MaterialTheme.typography.labelLarge) }
         }
       }
-    } else if (!hud.isDead && !hud.isVictory && !showPause) {
-      // Multi-touch Landscape Controls
-      TouchControlsOverlay(
-        input = engine.input,
-        controlScale = currentSettings.controlScale,
-        controlOpacity = currentSettings.controlOpacity,
-        isEnergyEquipped = hud.weapon == WeaponType.ENERGY_WEAPON,
-        throwableAmmo = hud.throwableAmmo,
-        modifier = Modifier.align(Alignment.BottomCenter),
-      )
     }
 
     // Overlays
-    if (showSettings) {
+    if (showHudEditor) {
+      HudEditorOverlay(
+        initialSettings = engine.saveData.settings,
+        onSave = { newLayout, newOpacity ->
+          engine.updateSettings {
+            it.copy(
+              hudLayout = newLayout,
+              controlOpacity = newOpacity,
+            )
+          }
+          settingsVersion++
+          showHudEditor = false
+        },
+        onCancel = { showHudEditor = false },
+      )
+    } else if (showSettings) {
       SettingsModal(
         settings = engine.saveData.settings,
         onUpdate = { fn ->
           engine.updateSettings(fn)
           settingsVersion++
+        },
+        onCustomizeHud = {
+          engine.input.resetAll()
+          showHudEditor = true
         },
         onDismiss = { showSettings = false },
       )
@@ -497,6 +526,10 @@ fun GameScreen(
           hud = engine.buildHudSnapshot()
         },
         onOpenSettings = { showSettings = true },
+        onCustomizeHud = {
+          engine.input.resetAll()
+          showHudEditor = true
+        },
         onMainMenu = {
           showPause = false
           engine.input.resetAll()

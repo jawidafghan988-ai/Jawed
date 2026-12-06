@@ -124,7 +124,7 @@ object WorldRenderer {
         val frTop = project(plat.right, plat.top, frontZ)
         val frBot = project(plat.right, plat.bottom, frontZ)
         val flBot = project(plat.left, plat.bottom, frontZ)
-        if (frTop.x < -180f || flTop.x > w + 180f) continue
+        if (frTop.x < -240f || flTop.x > w + 240f) continue
 
         if (plat.kind == PlatformKind.LADDER) {
           val lBot = project(plat.left + 0.15f, plat.bottom, 0f)

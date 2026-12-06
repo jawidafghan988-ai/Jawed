@@ -3131,6 +3131,7 @@ class GameEngine(
       tutorialHeadline = activeTutorial?.headline,
       tutorialDetail = activeTutorial?.detail,
       interactionHint = interactionHint,
+      canInteract = playerState == PlayerState.LEDGE_GRAB || (nearLadder && playerState != PlayerState.CLIMBING) || nearVault,
       bossName = if (activeBoss != null) bossLabel else null,
       bossHp = activeBoss?.hp ?: 0f,
       bossMaxHp = activeBoss?.type?.maxHp ?: 1f,

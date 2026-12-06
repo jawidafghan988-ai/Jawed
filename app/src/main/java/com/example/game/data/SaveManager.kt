@@ -2,12 +2,17 @@ package com.example.game.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.game.model.ControlItemConfig
+import com.example.game.model.ControlLayoutPreset
+import com.example.game.model.CustomHudLayout
 import com.example.game.model.Difficulty
 import com.example.game.model.GameSettings
 import com.example.game.model.GraphicsQuality
+import com.example.game.model.HudControlId
 import com.example.game.model.PlayerUpgrades
 import com.example.game.model.SaveData
 import com.example.game.model.WeaponType
+import org.json.JSONObject
 
 class SaveManager(context: Context) {
   private val prefs: SharedPreferences =
@@ -66,6 +71,7 @@ class SaveManager(context: Context) {
       val quality =
         runCatching { GraphicsQuality.valueOf(safeString("graphics_quality", GraphicsQuality.HIGH.name)) }
           .getOrDefault(GraphicsQuality.HIGH)
+      val hudLayout = decodeHudLayout(safeString("hud_layout_json", ""))
 
       SaveData(
         version = 3,
@@ -108,6 +114,7 @@ class SaveManager(context: Context) {
             subtitlesEnabled = safeBool("subtitles_enabled", true),
             combatAssist = safeBool("combat_assist", false),
             debugPhysicsOverlay = safeBool("debug_physics_overlay", false),
+            hudLayout = hudLayout,
           ),
       )
     } catch (_: Exception) {
@@ -116,6 +123,7 @@ class SaveManager(context: Context) {
   }
 
   fun save(data: SaveData) {
+    val cleanLayout = data.settings.hudLayout.sanitized()
     prefs
       .edit()
       .putInt("version", data.version)
@@ -153,6 +161,56 @@ class SaveManager(context: Context) {
       .putBoolean("subtitles_enabled", data.settings.subtitlesEnabled)
       .putBoolean("combat_assist", data.settings.combatAssist)
       .putBoolean("debug_physics_overlay", data.settings.debugPhysicsOverlay)
+      .putString("hud_layout_json", encodeHudLayout(cleanLayout))
       .apply()
+  }
+
+  companion object {
+    fun encodeHudLayout(layout: CustomHudLayout): String {
+      val clean = layout.sanitized()
+      val root = JSONObject()
+      root.put("preset", clean.preset.name)
+      val itemsObj = JSONObject()
+      HudControlId.entries.forEach { id ->
+        val c = clean.configFor(id)
+        val itemObj = JSONObject()
+        itemObj.put("x", c.posXRatio.toDouble())
+        itemObj.put("y", c.posYRatio.toDouble())
+        itemObj.put("s", c.scale.toDouble())
+        itemObj.put("v", c.visible)
+        itemsObj.put(id.name, itemObj)
+      }
+      root.put("items", itemsObj)
+      return root.toString()
+    }
+
+    fun decodeHudLayout(rawJson: String): CustomHudLayout {
+      if (rawJson.isBlank()) return CustomHudLayout()
+      return runCatching {
+        val root = JSONObject(rawJson)
+        val preset =
+          runCatching { ControlLayoutPreset.valueOf(root.optString("preset", ControlLayoutPreset.DEFAULT.name)) }
+            .getOrDefault(ControlLayoutPreset.DEFAULT)
+        val baseDefaults = CustomHudLayout.defaultItemsFor(preset)
+        val itemsObj = root.optJSONObject("items") ?: return@runCatching CustomHudLayout.preset(preset)
+        val parsed =
+          HudControlId.entries.associateWith { id ->
+            val fallback = baseDefaults.getValue(id)
+            val obj = itemsObj.optJSONObject(id.name)
+            if (obj == null) {
+              fallback
+            } else {
+              val x = obj.optDouble("x", fallback.posXRatio.toDouble()).toFloat()
+              val y = obj.optDouble("y", fallback.posYRatio.toDouble()).toFloat()
+              val s = obj.optDouble("s", fallback.scale.toDouble()).toFloat()
+              val v = obj.optBoolean("v", fallback.visible)
+              ControlItemConfig(x, y, s, v).sanitized(id)
+            }
+          }
+        CustomHudLayout(preset = preset, items = parsed).sanitized()
+      }.getOrElse {
+        CustomHudLayout()
+      }
+    }
   }
 }
