@@ -1,6 +1,7 @@
 package com.example.game.renderer
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -171,6 +172,9 @@ object StickmanRig {
 
   private val poseCache = HashMap<String, CachedPoseEntry>()
   private val reusableScarfPath = Path()
+  private val weaponBladePath = Path()
+  private val weaponGripPath = Path()
+  private val weaponShaftPath = Path()
 
   private const val TORSO_LOWER_LEN = 0.25f
   private const val TORSO_UPPER_LEN = 0.27f
@@ -1974,6 +1978,7 @@ object StickmanRig {
     drawScarf: Boolean = false,
     velX: Float = 0f,
     timeSec: Float = 0f,
+    textureLibrary: GameTextureLibrary? = null,
   ) {
     val dir = if (facingRight) 1f else -1f
     val rot = pose.bodyRot * dir
@@ -2291,6 +2296,78 @@ object StickmanRig {
               strokeWidth = (0.025f * pixelsPerMeter).coerceAtLeast(2f),
               cap = StrokeCap.Round,
             )
+          }
+        }
+        // Material maps give each weapon a readable blade, grip, guard and staff surface.
+        val material = textureLibrary?.weaponTexture(weapon)
+        val nx = -uy
+        val ny = ux
+        if (weapon == WeaponType.LONG_STAFF) {
+          val radius = (0.042f * pixelsPerMeter).coerceIn(2.6f, 7f)
+          weaponShaftPath.reset()
+          weaponShaftPath.moveTo(butt.x + nx * radius, butt.y + ny * radius)
+          weaponShaftPath.lineTo(tip.x + nx * radius, tip.y + ny * radius)
+          weaponShaftPath.lineTo(tip.x - nx * radius, tip.y - ny * radius)
+          weaponShaftPath.lineTo(butt.x - nx * radius, butt.y - ny * radius)
+          weaponShaftPath.close()
+          drawPath(weaponShaftPath, color = Color(0xFF101821))
+          if (material != null) {
+            val bounds = Rect(minOf(butt.x,tip.x)-radius, minOf(butt.y,tip.y)-radius, maxOf(butt.x,tip.x)+radius, maxOf(butt.y,tip.y)+radius)
+            drawMaterialTexture(weaponShaftPath, material, bounds, alpha = 0.9f, tileSize = 32f)
+          }
+          for (band in 1..8) {
+            val t = band / 9f
+            val cx = butt.x + (tip.x - butt.x) * t
+            val cy = butt.y + (tip.y - butt.y) * t
+            drawLine(if (band % 3 == 0) Color(0xFFD4DCE6) else Color(0xFF0A1018), Offset(cx + nx * radius, cy + ny * radius), Offset(cx - nx * radius, cy - ny * radius), strokeWidth = 1.5f)
+          }
+        } else {
+          val gripLength = (0.18f * pixelsPerMeter).coerceIn(6f, 15f)
+          val gripEnd = Offset(butt.x - ux * gripLength, butt.y - uy * gripLength)
+          val gripHalf = (0.033f * pixelsPerMeter).coerceIn(2.5f, 5.5f)
+          weaponGripPath.reset()
+          weaponGripPath.moveTo(gripEnd.x + nx * gripHalf, gripEnd.y + ny * gripHalf)
+          weaponGripPath.lineTo(butt.x + nx * gripHalf, butt.y + ny * gripHalf)
+          weaponGripPath.lineTo(butt.x - nx * gripHalf, butt.y - ny * gripHalf)
+          weaponGripPath.lineTo(gripEnd.x - nx * gripHalf, gripEnd.y - ny * gripHalf)
+          weaponGripPath.close()
+          drawPath(weaponGripPath, color = Color(0xFF10131A))
+          if (material != null) {
+            val gripBounds = Rect(minOf(gripEnd.x,butt.x)-gripHalf, minOf(gripEnd.y,butt.y)-gripHalf, maxOf(gripEnd.x,butt.x)+gripHalf, maxOf(gripEnd.y,butt.y)+gripHalf)
+            drawMaterialTexture(weaponGripPath, material, gripBounds, alpha = 0.9f, tileSize = 32f)
+          }
+          for (band in 1..5) {
+            val t = band / 6f
+            val cx = butt.x - ux * gripLength * t
+            val cy = butt.y - uy * gripLength * t
+            drawLine(Color(0xFF9CA3AF).copy(alpha = 0.8f), Offset(cx + nx * gripHalf, cy + ny * gripHalf), Offset(cx - nx * gripHalf, cy - ny * gripHalf), strokeWidth = 1.1f)
+          }
+          val root = Offset(butt.x + ux * (0.09f * pixelsPerMeter), butt.y + uy * (0.09f * pixelsPerMeter))
+          val mid = Offset(butt.x + ux * (wLenPx * 0.68f), butt.y + uy * (wLenPx * 0.68f))
+          val half = (if (weapon == WeaponType.SHORT_BLADE) 0.048f else if (weapon == WeaponType.ENERGY_WEAPON) 0.07f else 0.06f).times(pixelsPerMeter).coerceIn(3.5f, 10f)
+          val neck = half * 0.6f
+          weaponBladePath.reset()
+          weaponBladePath.moveTo(root.x + nx * half, root.y + ny * half)
+          weaponBladePath.lineTo(mid.x + nx * neck, mid.y + ny * neck)
+          weaponBladePath.lineTo(tip.x, tip.y)
+          weaponBladePath.lineTo(mid.x - nx * neck, mid.y - ny * neck)
+          weaponBladePath.lineTo(root.x - nx * half, root.y - ny * half)
+          weaponBladePath.close()
+          drawPath(weaponBladePath, color = if (weapon == WeaponType.ENERGY_WEAPON) Color(0xFF38145B) else Color(0xFF56677D))
+          if (material != null) {
+            val bounds = Rect(minOf(root.x,mid.x,tip.x)-half, minOf(root.y,mid.y,tip.y)-half, maxOf(root.x,mid.x,tip.x)+half, maxOf(root.y,mid.y,tip.y)+half)
+            drawMaterialTexture(weaponBladePath, material, bounds, alpha = 0.86f, tileSize = 32f)
+          }
+          drawLine(Color(0xFFE8F0F8).copy(alpha = 0.92f), Offset(root.x + nx * half * 0.78f, root.y + ny * half * 0.78f), tip, strokeWidth = (0.013f * pixelsPerMeter).coerceAtLeast(1.2f), cap = StrokeCap.Round)
+          drawLine(Color(0xFF172334), Offset(root.x - nx * half * 0.42f, root.y - ny * half * 0.42f), Offset(mid.x - nx * neck * 0.35f, mid.y - ny * neck * 0.35f), strokeWidth = (0.009f * pixelsPerMeter).coerceAtLeast(1f))
+          val guard = (0.13f * pixelsPerMeter).coerceIn(4f, 13f)
+          val center = Offset(butt.x + ux * (0.055f * pixelsPerMeter), butt.y + uy * (0.055f * pixelsPerMeter))
+          drawLine(Color(0xFF0B111B), Offset(center.x - nx * guard, center.y - ny * guard), Offset(center.x + nx * guard, center.y + ny * guard), strokeWidth = (0.05f * pixelsPerMeter).coerceIn(3f, 7f), cap = StrokeCap.Round)
+          drawLine(Color(0xFFCBD5E1), Offset(center.x - nx * guard * 0.82f, center.y - ny * guard * 0.82f), Offset(center.x + nx * guard * 0.82f, center.y + ny * guard * 0.82f), strokeWidth = 1.4f, cap = StrokeCap.Round)
+          drawCircle(Color(0xFFCBD5E1), radius = (0.026f * pixelsPerMeter).coerceIn(2f, 4f), center = gripEnd)
+          if (weapon == WeaponType.ENERGY_WEAPON) {
+            drawLine(wColor.copy(alpha = 0.85f), root, tip, strokeWidth = (0.02f * pixelsPerMeter).coerceAtLeast(1.8f), cap = StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = 0.95f), root, tip, strokeWidth = (0.009f * pixelsPerMeter).coerceAtLeast(1.1f), cap = StrokeCap.Round)
           }
         }
       }
