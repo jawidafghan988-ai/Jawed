@@ -106,4 +106,18 @@ class TraversalControllerTest {
     assertTrue(result.state.cooldown > 0f)
   }
 
+  @Test
+  fun slideLaunchPreservesApproachDirectionAndMomentum() {
+    assertEquals(6.48f, TraversalController.slideEntryVelocity(6f, false), 0.0001f)
+    assertEquals(-6.48f, TraversalController.slideEntryVelocity(-6f, true), 0.0001f)
+  }
+
+  @Test
+  fun slideLaunchUsesFacingWhenNearlyStationaryAndCapsSpeed() {
+    assertEquals(-TraversalTuning.SLIDE_MIN_ENTRY_SPEED,
+      TraversalController.slideEntryVelocity(0.1f, false), 0.0001f)
+    assertEquals(TraversalTuning.SLIDE_MAX_SPEED,
+      TraversalController.slideEntryVelocity(20f, true), 0.0001f)
+  }
+
 }
