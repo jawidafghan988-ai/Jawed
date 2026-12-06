@@ -342,7 +342,7 @@ fun WeaponsModal(
           Button(
             onClick = { onEquip(w) },
             enabled = !isEquipped,
-            modifier = Modifier.height(44.dp).testTag("weapon_${w.name.lowercase()}_button"),
+            modifier = Modifier.height(48.dp).testTag("weapon_${w.name.lowercase()}_button"),
             colors =
               ButtonDefaults.buttonColors(
                 containerColor = if (isEquipped) ShadowEmerald else accent,
@@ -446,7 +446,7 @@ fun SettingsModal(
   ModalScrim(onDismiss = onDismiss) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
       Text("SETTINGS", style = MaterialTheme.typography.headlineMedium, color = ShadowCyan)
-      IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) { Icon(Icons.Filled.Close, contentDescription = "Close") }
+      IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) { Icon(Icons.Filled.Close, contentDescription = "Close") }
     }
     Spacer(Modifier.height(4.dp))
 
@@ -630,7 +630,7 @@ fun ChapterSelectModal(
         if (isUnlocked) {
           Button(
             onClick = { onDeployChapter(ch.index) },
-            modifier = Modifier.height(44.dp).testTag("chapter_${ch.index}_play_button"),
+            modifier = Modifier.height(48.dp).testTag("chapter_${ch.index}_play_button"),
             colors = ButtonDefaults.buttonColors(containerColor = ShadowCrimson, contentColor = Color.White),
           ) {
             if (ch.index in completedChapters) {

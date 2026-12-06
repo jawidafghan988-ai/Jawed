@@ -468,6 +468,7 @@ class GameEngine(
     callouts.clear()
     projectiles.clear()
     input.resetAll()
+    StickmanRig.clearPoseCache()
 
     val bp = LevelData.buildChapter(currentChapter, saveData.collectedIds)
     if (fullReset) {
@@ -735,6 +736,17 @@ class GameEngine(
   private fun enterPlayerState(newState: PlayerState, duration: Float = 0f, resetAnim: Boolean = true) {
     if (newState !in ATTACK_STATES && playerState in ATTACK_STATES) {
       activePlayerAttack = null
+    }
+    if (newState != PlayerState.BLOCK && newState != PlayerState.PARRY) {
+      parryWindowTimer = 0f
+    }
+    if (newState in TRAVERSAL_LOCK_STATES ||
+      newState == PlayerState.VAULT ||
+      newState == PlayerState.VAULT_TWO_HAND ||
+      newState == PlayerState.HARD_RECOVERY
+    ) {
+      comboWindowTimer = 0f
+      attackChainIndex = 0
     }
     if (newState != PlayerState.VAULT && newState != PlayerState.VAULT_TWO_HAND) {
       activeVaultObstacleId = null
@@ -1136,16 +1148,46 @@ class GameEngine(
     }
 
     // Defensive Block / Timed Parry (window ~9 frames = 0.15s + parry upgrade)
-    if (grounded && !overheadBlocked && !inHitLock && combatBuffer.consume(BufferedAction.BLOCK_PARRY)) {
+    val inAttackRecoveryForGuard =
+      playerState in ATTACK_STATES &&
+        (activePlayerAttack?.let { it.definition.phaseAtProgress(stateProgress) == AttackPhase.RECOVERY } ?: false)
+    val blockAllowed =
+      grounded &&
+        !overheadBlocked &&
+        !inHitLock &&
+        playerState !in TRAVERSAL_LOCK_STATES &&
+        playerState != PlayerState.WALL_RUN &&
+        playerState != PlayerState.VAULT &&
+        playerState != PlayerState.VAULT_TWO_HAND &&
+        playerState != PlayerState.DODGE &&
+        playerState != PlayerState.DIVE_ROLL &&
+        playerState != PlayerState.LANDING_ROLL &&
+        playerState != PlayerState.HARD_RECOVERY &&
+        playerState != PlayerState.SLIDE &&
+        playerState != PlayerState.SLIDE_ATTACK &&
+        playerState != PlayerState.PARRY &&
+        (playerState !in ATTACK_OR_SHOT_STATES || inAttackRecoveryForGuard)
+    if (blockAllowed && combatBuffer.consume(BufferedAction.BLOCK_PARRY)) {
       parryWindowTimer = CombatSystem.PARRY_ACTIVE_FRAMES * PhysicsConfig.FIXED_DT + upg.parryLevel * 0.02f
       enterPlayerState(PlayerState.BLOCK, duration = 0.20f)
     }
 
     // Dodge / Dive Roll (explicit 8-frame I-frames, never全-animation invuln)
-    if (stamina >= 16f && !inHitLock &&
-      playerState !in DODGE_STATES &&
-      combatBuffer.consume(BufferedAction.DODGE)
-    ) {
+    val dodgeCancelableAttack =
+      (playerState == PlayerState.ATTACK_1 || playerState == PlayerState.ATTACK_2 || playerState == PlayerState.ATTACK_3) &&
+        (activePlayerAttack?.let { it.definition.canCancelAfterActive && it.definition.phaseAtProgress(stateProgress) == AttackPhase.RECOVERY } ?: false)
+    val dodgeAllowed =
+      stamina >= 16f &&
+        !inHitLock &&
+        playerState !in TRAVERSAL_LOCK_STATES &&
+        playerState !in DODGE_OR_VAULT_STATES &&
+        playerState != PlayerState.WALL_RUN &&
+        playerState != PlayerState.HARD_RECOVERY &&
+        playerState != PlayerState.LANDING_ROLL &&
+        playerState != PlayerState.PARRY &&
+        playerState != PlayerState.SLIDE_ATTACK &&
+        (playerState !in ATTACK_OR_SHOT_STATES || dodgeCancelableAttack)
+    if (dodgeAllowed && combatBuffer.consume(BufferedAction.DODGE)) {
       stamina -= 16f
       val dir = if (abs(moveDir) > 0.1f) (if (moveDir > 0f) 1f else -1f) else if (facingRight) 1f else -1f
       facingRight = dir > 0f
@@ -1165,9 +1207,12 @@ class GameEngine(
     }
 
     // Slide Attack (Attack while sliding or dive rolling)
+    val slideAtkDef = AttackRegistry.forPlayer(PlayerState.SLIDE_ATTACK, saveData.equippedWeapon)
     if ((playerState == PlayerState.SLIDE || playerState == PlayerState.DIVE_ROLL) &&
+      stamina >= slideAtkDef.staminaCost &&
       combatBuffer.consume(BufferedAction.LIGHT_ATTACK)
     ) {
+      if (abs(moveDir) > 0.12f) facingRight = moveDir > 0f
       startPlayerMeleeAttack(PlayerState.SLIDE_ATTACK, chainIdx = 0)
     }
 
@@ -1192,20 +1237,28 @@ class GameEngine(
         saveData.equippedWeapon,
       )
       if (stamina >= defNext.staminaCost && combatBuffer.consume(BufferedAction.LIGHT_ATTACK)) {
+        if (abs(moveDir) > 0.12f) facingRight = moveDir > 0f
         startPlayerMeleeAttack(defNext.state, nextIdx)
       }
     } else if (canComboCancelNow && combatBuffer.hasPending(BufferedAction.HEAVY_ATTACK)) {
       val defHeavy = AttackRegistry.forPlayer(PlayerState.HEAVY_ATTACK, saveData.equippedWeapon)
       if (stamina >= defHeavy.staminaCost && combatBuffer.consume(BufferedAction.HEAVY_ATTACK)) {
+        if (abs(moveDir) > 0.12f) facingRight = moveDir > 0f
         startPlayerMeleeAttack(PlayerState.HEAVY_ATTACK, 0)
       }
     } else if (!inAttack && !overheadBlocked && !inHitLock &&
-      playerState !in DODGE_OR_VAULT_STATES
+      playerState !in DODGE_OR_VAULT_STATES &&
+      playerState !in TRAVERSAL_LOCK_STATES &&
+      playerState != PlayerState.WALL_RUN &&
+      playerState != PlayerState.HARD_RECOVERY &&
+      playerState != PlayerState.LANDING_ROLL &&
+      playerState != PlayerState.PARRY
     ) {
       if (combatBuffer.hasPending(BufferedAction.LIGHT_ATTACK)) {
         if (!grounded) {
           val airDef = AttackRegistry.forPlayer(PlayerState.AIR_KICK, saveData.equippedWeapon)
           if (stamina >= airDef.staminaCost && combatBuffer.consume(BufferedAction.LIGHT_ATTACK)) {
+            if (abs(moveDir) > 0.12f) facingRight = moveDir > 0f
             startPlayerMeleeAttack(PlayerState.AIR_KICK, 0)
           }
         } else {
@@ -1218,12 +1271,14 @@ class GameEngine(
             }
           val def = AttackRegistry.forPlayer(nextState, saveData.equippedWeapon)
           if (stamina >= def.staminaCost && combatBuffer.consume(BufferedAction.LIGHT_ATTACK)) {
+            if (abs(moveDir) > 0.12f) facingRight = moveDir > 0f
             startPlayerMeleeAttack(nextState, nextIdx)
           }
         }
-      } else if (combatBuffer.hasPending(BufferedAction.HEAVY_ATTACK)) {
+      } else if (grounded && combatBuffer.hasPending(BufferedAction.HEAVY_ATTACK)) {
         val heavyDef = AttackRegistry.forPlayer(PlayerState.HEAVY_ATTACK, saveData.equippedWeapon)
         if (stamina >= heavyDef.staminaCost && combatBuffer.consume(BufferedAction.HEAVY_ATTACK)) {
+          if (abs(moveDir) > 0.12f) facingRight = moveDir > 0f
           startPlayerMeleeAttack(PlayerState.HEAVY_ATTACK, 0)
         }
       }
@@ -1328,7 +1383,7 @@ class GameEngine(
         }
         else -> Unit
       }
-      if (stateTimer <= 0f) {
+      if (stateTimer <= 1e-5f) {
         val stayLow = isOverheadBlocked()
         val prevCommitted = playerState
         val finishedVaultObsId = activeVaultObstacleId
@@ -1366,17 +1421,26 @@ class GameEngine(
           enterPlayerState(PlayerState.IDLE, duration = 0f)
         }
 
-        if (grounded && !stayLow && combatBuffer.hasPending(BufferedAction.LIGHT_ATTACK)) {
-          val nextIdx = (attackChainIndex + 1) % 3
-          val nextAtk =
-            when (nextIdx) {
-              0 -> PlayerState.ATTACK_1
-              1 -> PlayerState.ATTACK_2
-              else -> PlayerState.ATTACK_3
+        if (grounded && !stayLow && prevCommitted !in HIT_LOCK_STATES && prevCommitted != PlayerState.HARD_RECOVERY) {
+          if (combatBuffer.hasPending(BufferedAction.LIGHT_ATTACK)) {
+            val nextIdx = if (prevCommitted in ATTACK_STATES || comboWindowTimer > 0f) (attackChainIndex + 1) % 3 else 0
+            val nextAtk =
+              when (nextIdx) {
+                0 -> PlayerState.ATTACK_1
+                1 -> PlayerState.ATTACK_2
+                else -> PlayerState.ATTACK_3
+              }
+            val def = AttackRegistry.forPlayer(nextAtk, saveData.equippedWeapon)
+            if (stamina >= def.staminaCost && combatBuffer.consume(BufferedAction.LIGHT_ATTACK)) {
+              if (abs(moveDir) > 0.12f) facingRight = moveDir > 0f
+              startPlayerMeleeAttack(nextAtk, nextIdx)
             }
-          val def = AttackRegistry.forPlayer(nextAtk, saveData.equippedWeapon)
-          if (stamina >= def.staminaCost && combatBuffer.consume(BufferedAction.LIGHT_ATTACK)) {
-            startPlayerMeleeAttack(nextAtk, nextIdx)
+          } else if (combatBuffer.hasPending(BufferedAction.HEAVY_ATTACK)) {
+            val defHeavy = AttackRegistry.forPlayer(PlayerState.HEAVY_ATTACK, saveData.equippedWeapon)
+            if (stamina >= defHeavy.staminaCost && combatBuffer.consume(BufferedAction.HEAVY_ATTACK)) {
+              if (abs(moveDir) > 0.12f) facingRight = moveDir > 0f
+              startPlayerMeleeAttack(PlayerState.HEAVY_ATTACK, 0)
+            }
           }
         }
         lockedState = isCommittedGroundOrCombatAction(playerState)
@@ -1948,13 +2012,14 @@ class GameEngine(
               def = inst.definition,
               impactPointX = strikeSeg.x2,
               impactPointY = strikeSeg.y2,
+              attackerX = px,
             )
           }
           if (!inst.definition.multiTarget) break
         }
       }
 
-      val hitObs = CombatSystem.findHittableObstacles(px, facingRight, strikeSeg, obstacles, inst.destroyedObstacleIds)
+      val hitObs = CombatSystem.findHittableObstacles(px, facingRight, strikeSeg, obstacles, inst.destroyedObstacleIds, platforms)
       for (obs in hitObs) {
         inst.destroyedObstacleIds.add(obs.id)
         hitAnything = true
@@ -2309,8 +2374,19 @@ class GameEngine(
           }
         }
       } else {
-        // Enemy ranged projectile check vs Player
-        if (abs(pr.x - px) < 0.55f && pr.y in py..(py + 1.75f)) {
+        // Enemy ranged projectile check vs Player (swept segment vs state-aware crouch/stand hurtbox)
+        val pHeight = CollisionSystem.playerHeightForState(playerState)
+        if (CollisionSystem.segmentIntersectsAabb(
+            prevPrX,
+            prevPrY,
+            pr.x,
+            pr.y,
+            px - 0.45f,
+            py - 0.08f,
+            px + 0.45f,
+            py + pHeight,
+          )
+        ) {
           val knockDir = if (pr.vx >= 0f) 1f else -1f
           val dodgeEvade = CombatSystem.isDodgeIFrameActive(playerState, stateDuration - stateTimer) || invulnTimer > 0f || playerState == PlayerState.SLIDE
           val fromFront = CombatSystem.isWithinFrontalGuardArc(px, facingRight, pr.x - pr.vx * dt * 2f)
@@ -2353,6 +2429,7 @@ class GameEngine(
         }
       }
       if (consumed) it.remove()
+      if (isDead) break
     }
   }
 
@@ -2364,10 +2441,10 @@ class GameEngine(
     def: AttackDefinition,
     impactPointX: Float,
     impactPointY: Float,
+    attackerX: Float = impactPointX - dir * 0.8f,
   ) {
     val weapon = saveData.equippedWeapon
-    val attackerPosX = impactPointX - dir * 0.8f
-    val fromFront = CombatSystem.isWithinFrontalGuardArc(e.x, e.facingRight, attackerPosX)
+    val fromFront = CombatSystem.isWithinFrontalGuardArc(e.x, e.facingRight, attackerX)
 
     if (e.aiState == EnemyAIState.BLOCK && fromFront && !def.breaksGuard && e.guardStability > def.poiseDamage) {
       e.guardStability = (e.guardStability - def.poiseDamage * 1.2f).coerceAtLeast(0f)
@@ -2415,8 +2492,9 @@ class GameEngine(
     spawnSparks(impactPointX, impactPointY.coerceAtLeast(e.y + 0.5f), if (def.isHeavy) 12 else 7, weapon.trailHex)
     addCallout(e.x, e.y + 2.0f, "-${dmg.toInt()}", if (def.isHeavy) 0xFFF59E0B else 0xFFF43F5E)
 
-    // Boss Phase 2 transition at 50% HP
-    if (e.type.isBoss && e.bossPhase == 1 && e.hp > 0f && e.hp <= e.type.maxHp * 0.5f) {
+    // Boss Phase 2 transition at 50% HP (must not be overwritten by poise-break stun on the same hit)
+    val enteredPhase2 = e.type.isBoss && e.bossPhase == 1 && e.hp > 0f && e.hp <= e.type.maxHp * 0.5f
+    if (enteredPhase2) {
       e.bossPhase = 2
       combatDirector.setEnemyState(e, EnemyAIState.BOSS_SLAM_WINDUP, 0.72f)
       sound.play(SfxType.BOSS_ROAR)
@@ -2426,9 +2504,11 @@ class GameEngine(
 
     if (e.hp <= 0f) {
       handleEnemyDefeated(e)
-    } else {
+    } else if (!enteredPhase2) {
       val poiseBroke = e.poise <= 0f || guardBroken
-      if (!e.type.isBoss && def.causesKnockdown && (poiseBroke || def.isHeavy)) {
+      if (e.aiState == EnemyAIState.KNOCKDOWN) {
+        combatDirector.setEnemyState(e, EnemyAIState.KNOCKDOWN, maxOf(e.stateTimer, 0.45f))
+      } else if (!e.type.isBoss && def.causesKnockdown && (poiseBroke || def.isHeavy)) {
         combatDirector.setEnemyState(e, EnemyAIState.KNOCKDOWN, 0.90f)
       } else if (poiseBroke || (e.type != EnemyType.HEAVY_BRUISER && !e.type.isBoss) || e.aiState == EnemyAIState.BOSS_RECOVERY) {
         if (!e.type.isBoss || e.aiState == EnemyAIState.BOSS_RECOVERY || poiseBroke) {
@@ -2540,26 +2620,45 @@ class GameEngine(
       }
 
       override fun onEnemyMeleeActiveCheck(enemy: Enemy, def: EnemyAttackDefinition) {
-        if (!CombatSystem.isTargetInFront(enemy.x, enemy.facingRight, px, backAllowance = 0.25f)) return
+        if (!CombatSystem.isTargetInFront(enemy.x, enemy.facingRight, px, backAllowance = 0.12f)) return
         if (CombatSystem.isBlockedBySolidGeometry(enemy.x, enemy.y + 1.1f, px, py + 1.0f, platforms)) return
 
         val enemyPose = StickmanRig.poseForEnemy(enemy)
         val strikeSeg = CombatSystem.computeEnemyStrikeSegment(enemy, enemyPose, def)
         val playerPose =
           StickmanRig.poseForPlayer(
-            playerState,
-            animTime,
-            vx,
-            vy,
-            saveData.equippedWeapon,
-            stateProgress,
-            gaitPhase,
-            landingImpactIntensity,
-            wallContactDir,
+            state = playerState,
+            t = animTime,
+            vx = vx,
+            vy = vy,
+            weapon = saveData.equippedWeapon,
+            progress = stateProgress,
+            gaitPhase = gaitPhase,
+            impactIntensity = landingImpactIntensity,
+            wallContactDir = wallContactDir,
+            accelX = locomotionAccelX,
+            facingRight = facingRight,
+            isBraking = isGroundBraking,
+            climbPhase = ladderClimbPhase,
           )
         val pHurtboxes = CombatSystem.playerHurtboxes(px, py, facingRight, playerPose, saveData.equippedWeapon)
-        val distFallback = abs(px - enemy.x) <= def.reach + 0.18f && abs(py - enemy.y) < 1.45f
-        if (distFallback || CombatSystem.doesSweptStrikeHitHurtboxes(strikeSeg, null, pHurtboxes)) {
+        val hit =
+          CombatSystem.doesSweptStrikeHitHurtboxes(
+            seg = strikeSeg,
+            hurtboxes = pHurtboxes,
+            prevX1 = enemy.prevStrikeX1,
+            prevY1 = enemy.prevStrikeY1,
+            prevX2 = enemy.prevStrikeX2,
+            prevY2 = enemy.prevStrikeY2,
+            hasPrevSample = enemy.hasPrevStrikeSample,
+          )
+        enemy.prevStrikeX1 = strikeSeg.x1
+        enemy.prevStrikeY1 = strikeSeg.y1
+        enemy.prevStrikeX2 = strikeSeg.x2
+        enemy.prevStrikeY2 = strikeSeg.y2
+        enemy.hasPrevStrikeSample = true
+
+        if (hit) {
           enemy.hasDealtHitThisSwing = true
           resolveEnemyHitOnPlayer(enemy, def)
         }
@@ -2578,7 +2677,8 @@ class GameEngine(
         if (enemy.hp <= 0f) {
           handleEnemyDefeated(enemy)
         } else {
-          combatDirector.setEnemyState(enemy, EnemyAIState.STUNNED, maxOf(enemy.stateTimer, 0.70f))
+          val nextState = if (enemy.aiState == EnemyAIState.KNOCKDOWN) EnemyAIState.KNOCKDOWN else EnemyAIState.STUNNED
+          combatDirector.setEnemyState(enemy, nextState, maxOf(enemy.stateTimer, 0.70f))
         }
       }
     }
@@ -2600,6 +2700,7 @@ class GameEngine(
       dt = dt,
       rng = rng,
       callbacks = combatDirectorCallbacks,
+      playerAttackId = activePlayerAttack?.attackId ?: -1,
     )
   }
 
@@ -2658,6 +2759,8 @@ class GameEngine(
     hp = (hp - mitigated).coerceAtLeast(0f)
     invulnTimer = 0.55f
     comboCount = 0
+    comboWindowTimer = 0f
+    attackChainIndex = 0
     vx = knockDir * PhysicsConfig.impulseToVelocity(impulse, PhysicsConfig.PLAYER_MASS)
     vy = 3.4f
     grounded = false

@@ -211,7 +211,44 @@ object CombatSystem {
     instance: AttackInstance?,
     hurtboxes: List<WorldRectBox>,
   ): Boolean {
+    return if (instance != null && instance.hasPrevSample) {
+      doesSweptStrikeHitHurtboxes(
+        seg = seg,
+        hurtboxes = hurtboxes,
+        prevX1 = instance.prevWeaponBaseX,
+        prevY1 = instance.prevWeaponBaseY,
+        prevX2 = instance.prevWeaponTipX,
+        prevY2 = instance.prevWeaponTipY,
+        hasPrevSample = true,
+      )
+    } else {
+      doesSweptStrikeHitHurtboxes(
+        seg = seg,
+        hurtboxes = hurtboxes,
+        prevX1 = seg.x1,
+        prevY1 = seg.y1,
+        prevX2 = seg.x2,
+        prevY2 = seg.y2,
+        hasPrevSample = false,
+      )
+    }
+  }
+
+  fun doesSweptStrikeHitHurtboxes(
+    seg: StrikeSegment,
+    hurtboxes: List<WorldRectBox>,
+    prevX1: Float,
+    prevY1: Float,
+    prevX2: Float,
+    prevY2: Float,
+    hasPrevSample: Boolean,
+  ): Boolean {
     val r = seg.radius
+    val curMidX = (seg.x1 + seg.x2) * 0.5f
+    val curMidY = (seg.y1 + seg.y2) * 0.5f
+    val prevMidX = (prevX1 + prevX2) * 0.5f
+    val prevMidY = (prevY1 + prevY2) * 0.5f
+
     for (hb in hurtboxes) {
       val minX = hb.minX - r
       val minY = hb.minY - r
@@ -220,31 +257,14 @@ object CombatSystem {
       if (CollisionSystem.segmentDistanceToAabb(seg.x1, seg.y1, seg.x2, seg.y2, minX, minY, maxX, maxY) <= 0.02f) {
         return true
       }
-      if (instance != null && instance.hasPrevSample) {
-        if (CollisionSystem.segmentDistanceToAabb(
-            instance.prevWeaponTipX,
-            instance.prevWeaponTipY,
-            seg.x2,
-            seg.y2,
-            minX,
-            minY,
-            maxX,
-            maxY,
-          ) <= 0.02f
-        ) {
+      if (hasPrevSample) {
+        if (CollisionSystem.segmentDistanceToAabb(prevX2, prevY2, seg.x2, seg.y2, minX, minY, maxX, maxY) <= 0.02f) {
           return true
         }
-        if (CollisionSystem.segmentDistanceToAabb(
-            instance.prevWeaponBaseX,
-            instance.prevWeaponBaseY,
-            seg.x1,
-            seg.y1,
-            minX,
-            minY,
-            maxX,
-            maxY,
-          ) <= 0.02f
-        ) {
+        if (CollisionSystem.segmentDistanceToAabb(prevMidX, prevMidY, curMidX, curMidY, minX, minY, maxX, maxY) <= 0.02f) {
+          return true
+        }
+        if (CollisionSystem.segmentDistanceToAabb(prevX1, prevY1, seg.x1, seg.y1, minX, minY, maxX, maxY) <= 0.02f) {
           return true
         }
       }
@@ -297,6 +317,7 @@ object CombatSystem {
     seg: StrikeSegment,
     obstacles: List<Obstacle>,
     alreadyDestroyed: MutableSet<String>,
+    platforms: List<Platform> = emptyList(),
   ): List<Obstacle> {
     val out = ArrayList<Obstacle>(2)
     for (obs in obstacles) {
@@ -304,6 +325,7 @@ object CombatSystem {
       if (obs.kind != ObstacleKind.BREAKABLE_CRATE && obs.kind != ObstacleKind.EXPLOSIVE_CANISTER) continue
       val center = obs.x + obs.width * 0.5f
       if (!isTargetInFront(px, facingRight, center, backAllowance = 0.35f)) continue
+      if (platforms.isNotEmpty() && isBlockedBySolidGeometry(px, seg.y1, center, obs.y + obs.height * 0.5f, platforms)) continue
       if (doesSegmentHitBox(seg, obs.x, obs.y, obs.x + obs.width, obs.y + obs.height)) {
         out.add(obs)
       }

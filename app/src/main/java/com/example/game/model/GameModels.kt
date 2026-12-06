@@ -274,6 +274,14 @@ data class Enemy(
   var stateDuration: Float = 0f,
   var hasAttackerToken: Boolean = false,
   var bossComboStage: Int = 0,
+  var prevStrikeX1: Float = x,
+  var prevStrikeY1: Float = y,
+  var prevStrikeX2: Float = x,
+  var prevStrikeY2: Float = y,
+  var hasPrevStrikeSample: Boolean = false,
+  var lastReactedPlayerAttackId: Int = -1,
+  var reactionCooldown: Float = 0f,
+  var searchFlipTimer: Float = 0f,
 ) {
   fun interpX(alpha: Float): Float = prevX + (x - prevX) * alpha
   fun interpY(alpha: Float): Float = prevY + (y - prevY) * alpha

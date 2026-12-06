@@ -60,8 +60,8 @@ data class AttackDefinition(
 
   fun phaseAtProgress(progress: Float): AttackPhase =
     when {
-      progress < startupFraction -> AttackPhase.STARTUP
-      progress <= activeEndFraction -> AttackPhase.ACTIVE
+      progress < startupFraction - 1e-4f -> AttackPhase.STARTUP
+      progress < activeEndFraction - 1e-4f -> AttackPhase.ACTIVE
       else -> AttackPhase.RECOVERY
     }
 

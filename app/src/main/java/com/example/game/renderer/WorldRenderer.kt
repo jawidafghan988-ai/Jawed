@@ -145,17 +145,51 @@ object WorldRenderer {
         val brTop = project(plat.right, plat.top, backZ)
         val brBot = project(plat.right, plat.bottom, backZ)
 
-        val (frontColor, topColor, rimGlow) =
-          when (plat.kind) {
-            PlatformKind.ROOFTOP -> Triple(Color(theme.roofFrontHex), Color(theme.roofTopHex), themeAccent)
-            PlatformKind.BRIDGE -> Triple(Color(0xFF1B2436), Color(0xFF334155), Color(0xFF38BDF8))
-            PlatformKind.CRANE_MOVING -> Triple(Color(0xFF332714), Color(0xFFF59E0B), Color(0xFFFBBF24))
-            PlatformKind.FIRE_ESCAPE -> Triple(Color(0xFF1A2232), Color(0xFF475569), Color(0xFF94A3B8))
-            PlatformKind.WALL_PILLAR -> Triple(Color(theme.roofFrontHex), Color(theme.roofTopHex), themeAccent)
-            PlatformKind.HAZARD_ELECTRIC -> Triple(Color(0xFF3B0E18), Color(0xFFF43F5E), Color(0xFFF43F5E))
-            PlatformKind.PIPE_WALKWAY -> Triple(Color(0xFF1F2A3A), Color(0xFF475569), Color(0xFFF59E0B))
-            PlatformKind.LADDER -> Triple(Color(0xFF1E293B), Color(0xFF334155), themeAccent)
+        val frontColor: Color
+        val topColor: Color
+        val rimGlow: Color
+        when (plat.kind) {
+          PlatformKind.ROOFTOP -> {
+            frontColor = Color(theme.roofFrontHex)
+            topColor = Color(theme.roofTopHex)
+            rimGlow = themeAccent
           }
+          PlatformKind.BRIDGE -> {
+            frontColor = Color(0xFF1B2436)
+            topColor = Color(0xFF334155)
+            rimGlow = Color(0xFF38BDF8)
+          }
+          PlatformKind.CRANE_MOVING -> {
+            frontColor = Color(0xFF332714)
+            topColor = Color(0xFFF59E0B)
+            rimGlow = Color(0xFFFBBF24)
+          }
+          PlatformKind.FIRE_ESCAPE -> {
+            frontColor = Color(0xFF1A2232)
+            topColor = Color(0xFF475569)
+            rimGlow = Color(0xFF94A3B8)
+          }
+          PlatformKind.WALL_PILLAR -> {
+            frontColor = Color(theme.roofFrontHex)
+            topColor = Color(theme.roofTopHex)
+            rimGlow = themeAccent
+          }
+          PlatformKind.HAZARD_ELECTRIC -> {
+            frontColor = Color(0xFF3B0E18)
+            topColor = Color(0xFFF43F5E)
+            rimGlow = Color(0xFFF43F5E)
+          }
+          PlatformKind.PIPE_WALKWAY -> {
+            frontColor = Color(0xFF1F2A3A)
+            topColor = Color(0xFF475569)
+            rimGlow = Color(0xFFF59E0B)
+          }
+          PlatformKind.LADDER -> {
+            frontColor = Color(0xFF1E293B)
+            topColor = Color(0xFF334155)
+            rimGlow = themeAccent
+          }
+        }
 
         topPath.reset()
         topPath.moveTo(flTop.x, flTop.y)
@@ -227,14 +261,36 @@ object WorldRenderer {
         val blt = project(obs.x, obs.y + obs.height, bz)
         val brt = project(obs.x + obs.width, obs.y + obs.height, bz)
 
-        val (bodyC, topC, accentC) =
-          when (obs.kind) {
-            ObstacleKind.VAULT_BARRIER -> Triple(Color(0xFF1E293B), Color(0xFF38BDF8), Color(0xFF22D3EE))
-            ObstacleKind.HIGH_CLIMB_BLOCK -> Triple(Color(0xFF182234), Color(0xFF2B3E5E), Color(0xFF38BDF8))
-            ObstacleKind.SLIDE_OVERHEAD -> Triple(Color(0xFF231829), Color(0xFF3B1E45), Color(0xFFF43F5E))
-            ObstacleKind.BREAKABLE_CRATE -> Triple(Color(0xFF452C17), Color(0xFF6E4726), Color(0xFFF59E0B))
-            ObstacleKind.EXPLOSIVE_CANISTER -> Triple(Color(0xFF5C1414), Color(0xFF991B1B), Color(0xFFF97316))
+        val bodyC: Color
+        val topC: Color
+        val accentC: Color
+        when (obs.kind) {
+          ObstacleKind.VAULT_BARRIER -> {
+            bodyC = Color(0xFF1E293B)
+            topC = Color(0xFF38BDF8)
+            accentC = Color(0xFF22D3EE)
           }
+          ObstacleKind.HIGH_CLIMB_BLOCK -> {
+            bodyC = Color(0xFF182234)
+            topC = Color(0xFF2B3E5E)
+            accentC = Color(0xFF38BDF8)
+          }
+          ObstacleKind.SLIDE_OVERHEAD -> {
+            bodyC = Color(0xFF231829)
+            topC = Color(0xFF3B1E45)
+            accentC = Color(0xFFF43F5E)
+          }
+          ObstacleKind.BREAKABLE_CRATE -> {
+            bodyC = Color(0xFF452C17)
+            topC = Color(0xFF6E4726)
+            accentC = Color(0xFFF59E0B)
+          }
+          ObstacleKind.EXPLOSIVE_CANISTER -> {
+            bodyC = Color(0xFF5C1414)
+            topC = Color(0xFF991B1B)
+            accentC = Color(0xFFF97316)
+          }
+        }
 
         topPath.reset()
         topPath.moveTo(flt.x, flt.y)
@@ -465,9 +521,9 @@ object WorldRenderer {
         timeSec = timeSec,
       )
 
-      // Strike / Weapon Arc Trail VFX synchronized directly with skeletal strike anchor & swept trajectory
-      val atkProg = if (engine.stateDuration > 0.0001f) engine.stateProgress else (engine.animTime / 0.28f).coerceIn(0f, 1f)
-      if (isAttack && (engine.currentAttackPhase == AttackPhase.ACTIVE || atkProg in 0.18f..0.78f)) {
+      // Strike / Weapon Arc Trail VFX synchronized strictly with AttackPhase.ACTIVE & skeletal strike anchor
+      if (isAttack && engine.currentAttackPhase == AttackPhase.ACTIVE) {
+        val atkProg = if (engine.stateDuration > 0.0001f) engine.stateProgress else (engine.animTime / 0.28f).coerceIn(0f, 1f)
         val dir = if (engine.facingRight) 1f else -1f
         val anchors = StickmanRig.computeWorldSkeletonAnchors(drawPx, drawPy, engine.facingRight, shadowPose, 1f, equipped)
         val activeAttack = engine.activePlayerAttack

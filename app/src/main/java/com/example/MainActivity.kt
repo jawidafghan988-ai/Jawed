@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
             when (event) {
               Lifecycle.Event.ON_RESUME -> soundEngine.startAmbient()
               Lifecycle.Event.ON_PAUSE -> {
+                gameEngine.input.resetAll()
                 if (destination == AppDestination.PLAYING) gameEngine.isPaused = true
                 soundEngine.stopAmbient()
               }
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
           lifecycleOwner.lifecycle.addObserver(observer)
           onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            gameEngine.input.resetAll()
             soundEngine.stopAmbient()
           }
         }
@@ -150,6 +152,15 @@ class MainActivity : ComponentActivity() {
           }
         }
       }
+    }
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) {
+      val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+      insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      insetsController.hide(WindowInsetsCompat.Type.systemBars())
     }
   }
 }

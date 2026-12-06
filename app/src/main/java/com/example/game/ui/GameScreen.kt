@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -83,6 +86,7 @@ fun GameScreen(
 ) {
   var hud by remember { mutableStateOf(engine.buildHudSnapshot()) }
   var frameTick by remember { mutableLongStateOf(0L) }
+  var animTimeSec by remember { mutableFloatStateOf(0f) }
   var frameDt by remember { mutableFloatStateOf(1f / 60f) }
   var showPause by remember { mutableStateOf(false) }
   var showSettings by remember { mutableStateOf(false) }
@@ -92,8 +96,15 @@ fun GameScreen(
   val haptic = LocalHapticFeedback.current
 
   BackHandler {
+    engine.input.resetAll()
     engine.isPaused = true
     showPause = true
+  }
+
+  LaunchedEffect(showPause, showSettings, hud.isDead, hud.isVictory) {
+    if (showPause || showSettings || hud.isDead || hud.isVictory) {
+      engine.input.resetAll()
+    }
   }
 
   // 60-120fps delta-time simulation loop decoupled from Compose HUD state
@@ -106,6 +117,7 @@ fun GameScreen(
         val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastNanos = now
         frameDt = dt
+        animTimeSec = (animTimeSec + dt) % 3600f
         engine.step(dt)
         frameTick = now
         hudTimer += dt
@@ -173,8 +185,9 @@ fun GameScreen(
     }
     // 2.5D Game Viewport (full screen)
     Canvas(modifier = Modifier.fillMaxSize()) {
+      @Suppress("UNUSED_VARIABLE")
       val tick = frameTick
-      WorldRenderer.render(this, engine, (tick / 1_000_000_000f), frameDt)
+      WorldRenderer.render(this, engine, animTimeSec, frameDt)
     }
 
     // Landscape Top-Corners HUD
@@ -183,7 +196,7 @@ fun GameScreen(
       modifier =
         Modifier
           .fillMaxWidth()
-          .windowInsetsPadding(WindowInsets.safeDrawing)
+          .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
           .padding(horizontal = 16.dp, vertical = 8.dp),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.Top,
@@ -214,11 +227,15 @@ fun GameScreen(
           Row(
             modifier =
               Modifier
+                .heightIn(min = 32.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(ShadowSurface.copy(alpha = 0.84f))
                 .border(1.dp, ShadowBorder, RoundedCornerShape(8.dp))
-                .clickable { engine.cycleWeapon() }
-                .padding(horizontal = 8.dp, vertical = 3.dp)
+                .clickable {
+                  engine.cycleWeapon()
+                  hud = engine.buildHudSnapshot()
+                }
+                .padding(horizontal = 10.dp, vertical = 5.dp)
                 .testTag("hud_weapon_switch"),
             verticalAlignment = Alignment.CenterVertically,
           ) {
@@ -268,8 +285,8 @@ fun GameScreen(
         }
 
         val storyText = if (currentSettings.subtitlesEnabled) hud.storyNotice else null
-        val bannerTitle = hud.checkpointNotice ?: if (storyText != null) "ENCRYPTED LOG" else hud.tutorialHeadline
-        val bannerDetail = if (hud.checkpointNotice != null) null else storyText ?: hud.tutorialDetail
+        val bannerTitle = hud.checkpointNotice ?: if (storyText != null) "ENCRYPTED LOG" else if (hud.bossName == null) hud.tutorialHeadline else null
+        val bannerDetail = if (hud.checkpointNotice != null) null else storyText ?: if (hud.bossName == null) hud.tutorialDetail else null
         if (bannerTitle != null && !hud.introActive) {
           Spacer(Modifier.height(4.dp))
           Column(
@@ -282,9 +299,9 @@ fun GameScreen(
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
           ) {
-            Text(bannerTitle, style = MaterialTheme.typography.labelSmall, color = ShadowCyan)
+            Text(bannerTitle, style = MaterialTheme.typography.labelSmall, color = ShadowCyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (bannerDetail != null) {
-              Text(bannerDetail, style = MaterialTheme.typography.labelSmall, color = ShadowTextPrimary)
+              Text(bannerDetail, style = MaterialTheme.typography.labelSmall, color = ShadowTextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
           }
         }
@@ -311,11 +328,12 @@ fun GameScreen(
             modifier =
               Modifier
                 .widthIn(max = if (compactLandscape) 168.dp else 220.dp)
+                .heightIn(min = 32.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(ShadowSurface.copy(alpha = 0.82f))
                 .border(1.dp, ShadowBorder, RoundedCornerShape(8.dp))
                 .clickable { showObjectives = !showObjectives }
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .padding(horizontal = 10.dp, vertical = 5.dp)
                 .testTag("hud_objectives_toggle"),
             verticalAlignment = Alignment.CenterVertically,
           ) {
@@ -365,7 +383,10 @@ fun GameScreen(
         }
 
         IconButton(
-          onClick = { engine.respawnAtCheckpoint() },
+          onClick = {
+            engine.respawnAtCheckpoint()
+            hud = engine.buildHudSnapshot()
+          },
           modifier =
             Modifier
               .size(48.dp)
@@ -377,6 +398,7 @@ fun GameScreen(
         }
         IconButton(
           onClick = {
+            engine.input.resetAll()
             engine.isPaused = true
             showPause = true
           },
@@ -403,7 +425,7 @@ fun GameScreen(
         modifier =
           Modifier
             .align(Alignment.BottomCenter)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(horizontal = 24.dp, vertical = 14.dp)
             .widthIn(max = 640.dp)
             .fillMaxWidth()
@@ -423,11 +445,11 @@ fun GameScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedButton(
             onClick = { engine.skipIntro(); hud = engine.buildHudSnapshot() },
-            modifier = Modifier.height(44.dp).testTag("intro_skip_button"),
+            modifier = Modifier.height(48.dp).testTag("intro_skip_button"),
           ) { Text("SKIP", style = MaterialTheme.typography.labelLarge) }
           Button(
             onClick = { engine.advanceIntro(); hud = engine.buildHudSnapshot() },
-            modifier = Modifier.height(44.dp).testTag("intro_next_button"),
+            modifier = Modifier.height(48.dp).testTag("intro_next_button"),
             colors = ButtonDefaults.buttonColors(containerColor = ShadowCyan, contentColor = ShadowObsidian),
           ) { Text(if (hud.introStep < (engine.introSlides.size - 1).coerceAtLeast(0)) "NEXT" else "DEPLOY", style = MaterialTheme.typography.labelLarge) }
         }
@@ -460,11 +482,14 @@ fun GameScreen(
         objectives = hud.objectives,
         onResume = {
           showPause = false
+          engine.input.resetAll()
           engine.isPaused = false
+          hud = engine.buildHudSnapshot()
         },
         onRestartCheckpoint = {
           showPause = false
           engine.respawnAtCheckpoint()
+          hud = engine.buildHudSnapshot()
         },
         onRestartChapter = {
           showPause = false
@@ -474,12 +499,16 @@ fun GameScreen(
         onOpenSettings = { showSettings = true },
         onMainMenu = {
           showPause = false
+          engine.input.resetAll()
           onExitToMenu()
         },
       )
     } else if (hud.isDead) {
       DeathModal(
-        onRespawnCheckpoint = { engine.respawnAtCheckpoint() },
+        onRespawnCheckpoint = {
+          engine.respawnAtCheckpoint()
+          hud = engine.buildHudSnapshot()
+        },
         onRestartChapter = {
           engine.startChapter(hud.chapterIndex, fromCheckpoint = false)
           hud = engine.buildHudSnapshot()

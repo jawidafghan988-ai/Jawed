@@ -100,6 +100,7 @@ class CameraController {
   private var deadZoneAnchorX: Float = 2f
   private var verticalAnchorY: Float = 0f
   private var lastFacingRight: Boolean = true
+  private var wasGrounded: Boolean = true
 
   fun setViewportAspectRatio(aspect: Float) {
     if (aspect.isFinite() && aspect > 0.5f) {
@@ -125,6 +126,7 @@ class CameraController {
     deadZoneAnchorX = px
     verticalAnchorY = py
     lastFacingRight = facingRight
+    wasGrounded = true
 
     val clampedX = clampCamX(px + leadOffsetX, px, minX, maxX, spanY, CameraConfig.DEFAULT_ZOOM)
     val targetY = clampCamY(py + spanY * CameraConfig.FOOT_ANCHOR_VERTICAL_RATIO, py, deathY, spanY, CameraConfig.DEFAULT_ZOOM)
@@ -162,9 +164,10 @@ class CameraController {
       shakeOffsetPxY = 0f
       return
     }
+    val safeTime = timeSec % 1000f
     val sq = shakeTrauma * shakeTrauma
-    shakeOffsetPxX = sin(timeSec * 68f) * sq * pixelsPerMeter * 0.34f
-    shakeOffsetPxY = cos(timeSec * 57f + 0.9f) * sq * pixelsPerMeter * 0.24f
+    shakeOffsetPxX = sin(safeTime * 68f) * sq * pixelsPerMeter * 0.34f
+    shakeOffsetPxY = cos(safeTime * 57f + 0.9f) * sq * pixelsPerMeter * 0.24f
   }
 
   fun computeVisualShakeOffsetPx(timeSec: Float, pixelsPerMeter: Float): Pair<Float, Float> {
@@ -194,7 +197,8 @@ class CameraController {
     deathY: Float,
     settings: GameSettings,
   ) {
-    if (dt <= 0f) return
+    if (dt <= 0f || !dt.isFinite()) return
+    val safeDt = dt.coerceIn(0f, 0.05f)
     prevCamX = camX
     prevCamY = camY
     prevCamZoom = camZoom
@@ -217,10 +221,14 @@ class CameraController {
       }
     }
 
-    // 2. Smooth velocity-scaled Look-Ahead System
+    // 2. Smooth velocity-scaled Look-Ahead System (preserve facing sightline on knockback/backflip)
+    val keepFacingLookahead =
+      playerState == PlayerState.HIT_REACTION ||
+        playerState == PlayerState.KNOCKDOWN ||
+        playerState == PlayerState.BACK_FLIP
     val dirSign =
       when {
-        abs(vx) > 1.1f -> if (vx > 0f) 1f else -1f
+        !keepFacingLookahead && abs(vx) > 1.1f -> if (vx > 0f) 1f else -1f
         else -> if (facingRight) 1f else -1f
       }
     val baseIdleLead = visW * CameraConfig.IDLE_LOOKAHEAD_RATIO
@@ -229,7 +237,7 @@ class CameraController {
     val desiredLead = dirSign * (baseIdleLead + runExtra)
     // Flip direction gradually without camera snapping
     val leadSmooth = (CameraConfig.LOOKAHEAD_SMOOTH_TIME / camSens).coerceIn(0.16f, 0.45f)
-    smoothDampX(leadOffsetX, desiredLead, leadVelX, leadSmooth, dt)
+    smoothDampX(leadOffsetX, desiredLead, leadVelX, leadSmooth, safeDt)
     leadOffsetX = sdOutPos
     leadVelX = sdOutVel
 
@@ -261,7 +269,7 @@ class CameraController {
       }
     }
 
-    val desiredCombatBias =
+    var desiredCombatBias =
       when {
         activeBoss != null -> {
           val bossOffset = (activeBoss.x - px) * CameraConfig.BOSS_MIDPOINT_WEIGHT
@@ -277,17 +285,23 @@ class CameraController {
         }
         else -> 0f
       }
-    smoothDampX(combatBiasX, desiredCombatBias, combatBiasVelX, CameraConfig.COMBAT_BIAS_SMOOTH_TIME, dt)
+    // Preserve forward gap visibility when sprinting directly away from trailing enemies
+    if (activeBoss == null && playerState == PlayerState.SPRINT && desiredCombatBias * dirSign < 0f) {
+      desiredCombatBias *= 0.35f
+    }
+    smoothDampX(combatBiasX, desiredCombatBias, combatBiasVelX, CameraConfig.COMBAT_BIAS_SMOOTH_TIME, safeDt)
     combatBiasX = sdOutPos
     combatBiasVelX = sdOutVel
 
-    // 4. Vertical Dead Zone & Grounded Platform Stability
-    if (grounded || playerState == PlayerState.LEDGE_CLIMB) {
-      val diffY = py - verticalAnchorY
-      if (abs(diffY) > CameraConfig.GROUND_STEP_THRESHOLD_Y ||
-        playerState == PlayerState.CLIMBING ||
+    // 4. Vertical Dead Zone, Traversal & Grounded Platform Stability
+    val isClimbingOrLedge =
+      playerState == PlayerState.CLIMBING ||
+        playerState == PlayerState.LEDGE_GRAB ||
         playerState == PlayerState.LEDGE_CLIMB
-      ) {
+    if (grounded || isClimbingOrLedge) {
+      val diffY = py - verticalAnchorY
+      val justLanded = !wasGrounded && grounded
+      if (justLanded || abs(diffY) > CameraConfig.GROUND_STEP_THRESHOLD_Y || isClimbingOrLedge) {
         verticalAnchorY = py
       }
     } else {
@@ -298,14 +312,16 @@ class CameraController {
         verticalAnchorY = py + CameraConfig.DEAD_ZONE_DOWN_Y
       }
     }
+    wasGrounded = grounded
 
     val stanceOffsetY =
       when (playerState) {
         PlayerState.CROUCH, PlayerState.CRAWL, PlayerState.SLIDE, PlayerState.SLIDE_ATTACK, PlayerState.DIVE_ROLL -> -0.18f
+        PlayerState.LANDING_ROLL, PlayerState.HARD_RECOVERY -> -0.12f
         else -> 0f
       }
-    val fallLookDown = if (!grounded && vy < -4.0f) (vy * 0.045f).coerceIn(-0.55f, 0f) else 0f
-    val riseLookUp = if (!grounded && vy > 4.5f) (vy * 0.035f).coerceIn(0f, 0.38f) else 0f
+    val fallLookDown = if (!grounded && !isClimbingOrLedge && vy < -4.0f) (vy * 0.045f).coerceIn(-0.55f, 0f) else 0f
+    val riseLookUp = if (!grounded && !isClimbingOrLedge && vy > 4.5f) (vy * 0.035f).coerceIn(0f, 0.38f) else 0f
 
     val baseFocusOffsetY = spanY * CameraConfig.FOOT_ANCHOR_VERTICAL_RATIO
     val rawTargetY = verticalAnchorY + baseFocusOffsetY + stanceOffsetY + fallLookDown + riseLookUp
@@ -313,6 +329,7 @@ class CameraController {
     // 5. Dynamic Zoom (never reacts abruptly to single attack swings)
     val isAcrobaticAir =
       !grounded &&
+        !isClimbingOrLedge &&
         (playerState in CameraConfig.ACROBATIC_AIR_STATES || py > 3.2f || vy > 5.5f)
     val targetZoom =
       when {
@@ -324,12 +341,12 @@ class CameraController {
         else -> CameraConfig.DEFAULT_ZOOM
       }
 
-    smoothDampX(camZoom, targetZoom, camZoomVel, CameraConfig.ZOOM_SMOOTH_TIME, dt)
+    smoothDampX(camZoom, targetZoom, camZoomVel, CameraConfig.ZOOM_SMOOTH_TIME, safeDt)
     camZoom = sdOutPos.coerceIn(CameraConfig.MIN_ZOOM, CameraConfig.MAX_ZOOM)
     camZoomVel = sdOutVel
 
     val smoothXTime = (0.095f / camSens).coerceIn(0.06f, 0.16f)
-    val smoothYTime = ((if (grounded) CameraConfig.GROUND_Y_SMOOTH_TIME else CameraConfig.AIR_Y_SMOOTH_TIME) / camSens).coerceIn(0.10f, 0.28f)
+    val smoothYTime = ((if (grounded || isClimbingOrLedge) CameraConfig.GROUND_Y_SMOOTH_TIME else CameraConfig.AIR_Y_SMOOTH_TIME) / camSens).coerceIn(0.10f, 0.28f)
 
     // 6. Clamp targets against level boundaries + player safe-screen visibility
     val velocityFeedForward = vx * smoothXTime * 0.65f
@@ -343,18 +360,18 @@ class CameraController {
     val targetX = clampCamX(rawTargetX, px, minX, maxX, spanY, camZoom)
     val targetY = clampCamY(rawTargetY, py, deathY, spanY, camZoom)
 
-    smoothDampX(camX, targetX, camVelX, smoothXTime, dt)
+    smoothDampX(camX, targetX, camVelX, smoothXTime, safeDt)
     val nextX = clampCamX(sdOutPos, px, minX, maxX, spanY, camZoom)
     camVelX = if (nextX != sdOutPos) 0f else sdOutVel
     camX = nextX
 
-    smoothDampX(camY, targetY, camVelY, smoothYTime, dt)
+    smoothDampX(camY, targetY, camVelY, smoothYTime, safeDt)
     val nextY = clampCamY(sdOutPos, py, deathY, spanY, camZoom)
     camVelY = if (nextY != sdOutPos) 0f else sdOutVel
     camY = nextY
 
     // 7. Decay shake independently of tracking
-    shakeTrauma = (shakeTrauma - dt * CameraConfig.SHAKE_DECAY_RATE).coerceAtLeast(0f)
+    shakeTrauma = (shakeTrauma - safeDt * CameraConfig.SHAKE_DECAY_RATE).coerceAtLeast(0f)
   }
 
   private fun clampCamX(
@@ -372,23 +389,26 @@ class CameraController {
     // Clamp strictly inside world boundaries so empty void past level edges is never exposed
     val worldMinCamX = worldLeft + halfVisW
     val worldMaxCamX = worldRight - halfVisW
-    var clamped =
-      if (worldMinCamX <= worldMaxCamX) {
-        candidateX.coerceIn(worldMinCamX, worldMaxCamX)
+    if (worldMinCamX > worldMaxCamX) {
+      val worldCenter = (worldLeft + worldRight) * 0.5f
+      val maxPlayerOffset = halfVisW * 0.82f
+      return if (abs(playerX - worldCenter) > maxPlayerOffset) {
+        if (playerX > worldCenter) playerX - maxPlayerOffset else playerX + maxPlayerOffset
       } else {
-        (worldLeft + worldRight) * 0.5f
+        worldCenter
       }
+    }
+
+    var clamped = candidateX.coerceIn(worldMinCamX, worldMaxCamX)
 
     // Guarantee player remains inside safe visible horizontal viewport bounds [16%, 84%]
     val maxPlayerOffset = halfVisW * 0.68f
     if (abs(playerX - clamped) > maxPlayerOffset) {
-      val minBound = worldMinCamX.coerceAtMost(worldMaxCamX)
-      val maxBound = worldMaxCamX.coerceAtLeast(worldMinCamX)
       clamped =
         if (playerX > clamped + maxPlayerOffset) {
-          (playerX - maxPlayerOffset).coerceIn(minBound, maxBound)
+          (playerX - maxPlayerOffset).coerceIn(worldMinCamX, worldMaxCamX)
         } else {
-          (playerX + maxPlayerOffset).coerceIn(minBound, maxBound)
+          (playerX + maxPlayerOffset).coerceIn(worldMinCamX, worldMaxCamX)
         }
     }
     return clamped

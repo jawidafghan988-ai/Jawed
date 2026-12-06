@@ -163,6 +163,7 @@ object StickmanRig {
   private data class CachedPoseEntry(
     val pose: StickPose,
     val lastState: PlayerState? = null,
+    val lastEnemyState: EnemyAIState? = null,
     val transitionFromPose: StickPose? = null,
     val transitionWeight: Float = 0f,
     val transitionDuration: Float = 0.12f,
@@ -329,13 +330,52 @@ object StickmanRig {
   fun blendedPoseForEnemy(e: Enemy, dt: Float = 1f / 60f): StickPose {
     val target = poseForEnemy(e)
     val entry = poseCache[e.id]
-    if (dt <= 0.0001f && entry != null) return entry.pose
-    val prev = entry?.pose ?: target
+    if (dt <= 0.0001f && entry != null && entry.lastEnemyState == e.aiState) return entry.pose
+    if (entry == null) {
+      poseCache[e.id] = CachedPoseEntry(pose = target, lastEnemyState = e.aiState)
+      return target
+    }
     val effectiveDt = dt.coerceIn(0.001f, 0.05f)
-    val alpha = (1f - exp(-16f * effectiveDt)).coerceIn(0.08f, 1f)
-    val blended = StickPose.lerp(prev, target, alpha)
-    poseCache[e.id] = CachedPoseEntry(blended)
-    return blended
+    var fromPose = entry.transitionFromPose
+    var weight = entry.transitionWeight
+    var transDur = entry.transitionDuration
+
+    if (entry.lastEnemyState != e.aiState) {
+      fromPose = entry.pose
+      weight = 1f
+      transDur =
+        when (e.aiState) {
+          EnemyAIState.ATTACK_WINDUP,
+          EnemyAIState.ATTACK_ACTIVE,
+          EnemyAIState.BOSS_SLAM_WINDUP,
+          EnemyAIState.PARRY,
+          EnemyAIState.DODGE,
+          EnemyAIState.STUNNED -> 0.06f
+          else -> 0.10f
+        }
+    } else if (weight > 0f) {
+      weight = (weight - effectiveDt / transDur.coerceAtLeast(0.04f)).coerceAtLeast(0f)
+    }
+
+    val resultPose =
+      if (weight > 0.01f && fromPose != null) {
+        val blendAlpha = 1f - smootherstep(weight)
+        StickPose.lerp(fromPose, target, blendAlpha)
+      } else {
+        weight = 0f
+        fromPose = null
+        target
+      }
+
+    poseCache[e.id] =
+      CachedPoseEntry(
+        pose = resultPose,
+        lastEnemyState = e.aiState,
+        transitionFromPose = fromPose,
+        transitionWeight = weight,
+        transitionDuration = transDur,
+      )
+    return resultPose
   }
 
   private fun solveLegAnglesForFoot(
@@ -448,19 +488,23 @@ object StickmanRig {
     val weaponArmOffset =
       when (weapon) {
         WeaponType.COMBAT_SWORD -> -0.35f
-        WeaponType.LONG_STAFF -> -0.28f
+        WeaponType.LONG_STAFF -> 0.78f
         WeaponType.ENERGY_WEAPON -> 0.18f
         WeaponType.SHORT_BLADE -> -0.15f
         WeaponType.UNARMED -> 0f
       }
     // Walk has looser relaxed elbows; Run/Sprint bends elbows sharply for athletic arm pump
-    val baseElbowL = 0.44f + 0.72f * runFrac
+    val baseElbowL = if (weapon == WeaponType.LONG_STAFF) 1.05f else 0.44f + 0.72f * runFrac
     val baseElbowR =
       when (weapon) {
         WeaponType.COMBAT_SWORD -> 0.68f + 0.26f * runFrac
-        WeaponType.LONG_STAFF -> 0.82f + 0.20f * runFrac
+        WeaponType.LONG_STAFF -> 0.92f
         else -> 0.46f + 0.70f * runFrac
       }
+    val shoulderLAngle =
+      if (weapon == WeaponType.LONG_STAFF) -0.22f + armSwing * 0.25f else armSwing * 0.88f
+    val shoulderRAngle =
+      if (weapon == WeaponType.LONG_STAFF) (-armSwing * 0.28f) + weaponArmOffset else (-armSwing * 0.84f) + weaponArmOffset
 
     return StickPose(
       hipX = hipFwdX,
@@ -470,9 +514,9 @@ object StickmanRig {
       upperSpineBend = upperSpine,
       headTilt = -lean * 0.62f,
       twistYaw = twistYaw,
-      shoulderL = armSwing * 0.88f,
+      shoulderL = shoulderLAngle,
       elbowL = (baseElbowL - armCos * (0.12f + 0.16f * runFrac)).coerceIn(0.28f, 1.85f),
-      shoulderR = (-armSwing * 0.84f) * (if (weapon == WeaponType.LONG_STAFF) 0.35f else 1f) + weaponArmOffset,
+      shoulderR = shoulderRAngle,
       elbowR = (baseElbowR + armCos * (0.12f + 0.14f * runFrac)).coerceIn(0.28f, 1.85f),
       hipL = hipL,
       kneeL = legRawL.second,
@@ -516,7 +560,7 @@ object StickmanRig {
             sL = 0.42f; eL = 0.92f; sR = 0.28f; eR = 0.88f
           }
           WeaponType.LONG_STAFF -> {
-            sL = 0.78f; eL = 0.85f; sR = -0.18f; eR = 0.98f
+            sL = -0.18f; eL = 1.05f; sR = 0.85f; eR = 0.95f
           }
           WeaponType.ENERGY_WEAPON -> {
             sL = 0.52f; eL = 1.05f; sR = 0.32f; eR = 0.62f
@@ -1191,10 +1235,10 @@ object StickmanRig {
             torsoLean = 0.16f + 0.24f * snap,
             upperSpineBend = 0.08f,
             twistYaw = 0.38f * snap,
-            shoulderL = 0.92f + 0.42f * forward,
-            elbowL = (1.15f - 0.55f * forward).coerceAtLeast(0.18f),
-            shoulderR = 0.18f + 1.35f * forward,
-            elbowR = (1.05f - 0.95f * forward).coerceAtLeast(0.08f),
+            shoulderL = -0.25f + 0.45f * forward,
+            elbowL = (1.35f - 0.40f * forward).coerceAtLeast(0.18f),
+            shoulderR = 0.68f + 0.88f * snap,
+            elbowR = (0.95f - 0.88f * forward).coerceAtLeast(0.08f),
             hipL = 0.56f,
             kneeL = -0.52f,
             hipR = -0.50f,
@@ -1252,9 +1296,19 @@ object StickmanRig {
           torsoLean = 0.14f + 0.28f * snap,
           upperSpineBend = 0.10f + 0.12f * snap,
           twistYaw = -0.56f * snap,
-          shoulderL = if (useMainHand) (0.20f - 0.45f * forward) else (0.30f + 1.34f * snap),
-          elbowL = if (useMainHand) 1.08f else (0.92f - 0.86f * forward).coerceAtLeast(0.06f),
-          shoulderR = if (useMainHand) (2.18f - 1.58f * forward) else -0.36f,
+          shoulderL =
+            when (weapon) {
+              WeaponType.UNARMED -> 0.30f + 1.34f * snap
+              WeaponType.LONG_STAFF -> -0.28f
+              else -> 0.20f - 0.45f * forward
+            },
+          elbowL =
+            when (weapon) {
+              WeaponType.UNARMED -> (0.92f - 0.86f * forward).coerceAtLeast(0.06f)
+              WeaponType.LONG_STAFF -> 1.12f
+              else -> 1.08f
+            },
+          shoulderR = if (useMainHand) (2.05f - 1.45f * forward) else -0.36f,
           elbowR = if (useMainHand) (0.35f - 0.26f * forward).coerceAtLeast(0.08f) else 1.22f,
           hipL = 0.58f,
           kneeL = -0.56f,
@@ -1270,44 +1324,77 @@ object StickmanRig {
         val strike = smootherstep(((p - 0.24f) / 0.38f).coerceIn(0f, 1f))
         val recover = smoothstep(((p - 0.64f) / 0.36f).coerceIn(0f, 1f))
         val ext = (strike * (1f - recover)).coerceIn(0f, 1f)
-        if (weapon == WeaponType.UNARMED || weapon == WeaponType.SHORT_BLADE) {
-          // Pivoting high roundhouse kick with supporting planted leg & counter-leaning torso
-          StickPose(
-            hipX = 0.05f * ext,
-            hipY = 0.88f,
-            pelvisTilt = 0.18f * ext,
-            torsoLean = -0.40f * ext + 0.12f * (1f - ext),
-            upperSpineBend = -0.14f * ext,
-            twistYaw = cos(p * PI_F) * 0.78f,
-            shoulderL = -0.52f,
-            elbowL = 1.05f,
-            shoulderR = 0.78f + 0.35f * chamber,
-            elbowR = 0.88f,
-            hipL = 0.14f,
-            kneeL = -0.20f,
-            hipR = 0.85f * chamber + 0.92f * ext,
-            kneeR = (-1.65f * chamber + 1.56f * ext).coerceIn(-1.75f, -0.08f),
-            footPitchR = -0.42f * ext,
-            clampFeetToGround = true,
-          )
-        } else {
-          // Weapon sweeping thrust / arc finisher
-          StickPose(
-            hipX = 0.14f * ext,
-            hipY = 0.79f,
-            torsoLean = -0.15f * chamber + 0.48f * ext,
-            upperSpineBend = 0.16f * ext,
-            twistYaw = -0.68f * chamber + 1.25f * ext,
-            shoulderL = 0.90f * chamber + 0.55f * ext,
-            elbowL = 0.45f,
-            shoulderR = 2.38f - 1.45f * ext,
-            elbowR = 0.10f + 0.45f * recover,
-            hipL = 0.68f,
-            kneeL = -0.68f,
-            hipR = -0.54f,
-            kneeR = -0.22f,
-            clampFeetToGround = true,
-          )
+        when (weapon) {
+          WeaponType.UNARMED -> {
+            // Pivoting high roundhouse kick with supporting planted leg & counter-leaning torso
+            StickPose(
+              hipX = 0.05f * ext,
+              hipY = 0.88f,
+              pelvisTilt = 0.18f * ext,
+              torsoLean = -0.40f * ext + 0.12f * (1f - ext),
+              upperSpineBend = -0.14f * ext,
+              twistYaw = cos(p * PI_F) * 0.78f * (1f - recover * 0.75f),
+              shoulderL = -0.52f + 0.75f * recover,
+              elbowL = 1.05f,
+              shoulderR = 0.78f * (1f - recover) + 0.35f * chamber * (1f - recover),
+              elbowR = 0.88f + 0.25f * recover,
+              hipL = 0.14f,
+              kneeL = -0.20f,
+              hipR = (0.85f * chamber + 0.92f * ext) * (1f - recover) - 0.20f * recover,
+              kneeR = ((-1.65f * chamber + 1.56f * ext) * (1f - recover) - 0.24f * recover).coerceIn(-1.75f, -0.08f),
+              footPitchR = -0.42f * ext,
+              clampFeetToGround = true,
+            )
+          }
+          WeaponType.LONG_STAFF -> {
+            val staffThrust =
+              when {
+                p < 0.26f -> 0.55f + 1.35f * chamber
+                p < 0.64f -> 1.90f - 1.15f * strike
+                else -> 0.75f + 0.10f * recover
+              }
+            StickPose(
+              hipX = 0.14f * ext,
+              hipY = 0.80f,
+              torsoLean = -0.12f * chamber * (1f - recover) + 0.40f * ext,
+              upperSpineBend = 0.14f * ext,
+              twistYaw = -0.48f * chamber * (1f - recover) + 0.92f * ext,
+              shoulderL = -0.20f + 0.40f * chamber * (1f - recover),
+              elbowL = 1.05f,
+              shoulderR = staffThrust,
+              elbowR = 0.14f + 0.65f * recover,
+              hipL = 0.64f,
+              kneeL = -0.62f,
+              hipR = -0.52f,
+              kneeR = -0.24f,
+              clampFeetToGround = true,
+            )
+          }
+          else -> {
+            // Short blade / Sword / Energy weapon sweeping slash finisher
+            val bladeSwing =
+              when {
+                p < 0.26f -> 0.42f + 1.85f * chamber
+                p < 0.64f -> 2.27f - 1.55f * strike
+                else -> 0.72f - 0.35f * recover
+              }
+            StickPose(
+              hipX = 0.14f * ext,
+              hipY = 0.79f,
+              torsoLean = -0.15f * chamber * (1f - recover) + 0.48f * ext,
+              upperSpineBend = 0.16f * ext,
+              twistYaw = -0.68f * chamber * (1f - recover) + 1.25f * ext,
+              shoulderL = 0.40f + 0.45f * chamber * (1f - recover),
+              elbowL = 0.95f,
+              shoulderR = bladeSwing,
+              elbowR = 0.18f + 0.62f * recover,
+              hipL = 0.68f,
+              kneeL = -0.68f,
+              hipR = -0.54f,
+              kneeR = -0.22f,
+              clampFeetToGround = true,
+            )
+          }
         }
       }
 
@@ -1328,42 +1415,69 @@ object StickmanRig {
             p < 0.62f -> -0.28f + cleave * 0.82f
             else -> 0.54f - recover * 0.42f
           }
-        if (weapon == WeaponType.UNARMED) {
-          // Explosive spinning heavy side kick
-          StickPose(
-            hipX = if (p < 0.28f) -0.05f * windUp else 0.12f * (1f - recover * 0.5f),
-            hipY = 0.86f,
-            torsoLean = lean * 0.85f,
-            upperSpineBend = -0.10f,
-            twistYaw = 0.82f * sin(p * PI_F),
-            shoulderL = 0.95f * windUp - 0.55f * cleave,
-            elbowL = 0.90f,
-            shoulderR = -0.35f + 1.25f * cleave,
-            elbowR = 0.85f,
-            hipL = 0.22f,
-            kneeL = -0.28f,
-            hipR = 0.95f * windUp + 0.72f * cleave - 1.35f * recover,
-            kneeR = (-1.55f * windUp + 1.46f * cleave - 0.25f * recover).coerceIn(-1.7f, -0.06f),
-            footPitchR = -0.35f * cleave,
-            clampFeetToGround = true,
-          )
-        } else {
-          StickPose(
-            hipX = if (p < 0.28f) -0.07f * windUp else 0.13f * (1f - recover * 0.5f),
-            hipY = 0.80f,
-            torsoLean = lean,
-            upperSpineBend = if (p < 0.28f) -0.16f else 0.24f * (1f - recover * 0.5f),
-            twistYaw = -0.38f * windUp + 0.75f * cleave * (1f - recover * 0.7f),
-            shoulderL = swing + 0.22f,
-            elbowL = 0.22f + recover * 0.58f,
-            shoulderR = swing,
-            elbowR = 0.16f + recover * 0.58f,
-            hipL = 0.64f,
-            kneeL = -0.66f,
-            hipR = -0.50f,
-            kneeR = -0.24f,
-            clampFeetToGround = true,
-          )
+        when (weapon) {
+          WeaponType.UNARMED -> {
+            // Explosive spinning heavy side kick
+            StickPose(
+              hipX = if (p < 0.28f) -0.05f * windUp else 0.12f * (1f - recover * 0.5f),
+              hipY = 0.86f,
+              torsoLean = lean * 0.85f,
+              upperSpineBend = -0.10f,
+              twistYaw = 0.82f * sin(p * PI_F),
+              shoulderL = 0.95f * windUp - 0.55f * cleave,
+              elbowL = 0.90f,
+              shoulderR = -0.35f + 1.25f * cleave,
+              elbowR = 0.85f,
+              hipL = 0.22f,
+              kneeL = -0.28f,
+              hipR = 0.95f * windUp + 0.72f * cleave - 1.35f * recover,
+              kneeR = (-1.55f * windUp + 1.46f * cleave - 0.25f * recover).coerceIn(-1.7f, -0.06f),
+              footPitchR = -0.35f * cleave,
+              clampFeetToGround = true,
+            )
+          }
+          WeaponType.LONG_STAFF -> {
+            val staffSwing =
+              when {
+                p < 0.28f -> 0.75f + windUp * 1.70f
+                p < 0.62f -> 2.45f - cleave * 1.90f
+                else -> 0.55f + recover * 0.22f
+              }
+            StickPose(
+              hipX = if (p < 0.28f) -0.07f * windUp else 0.13f * (1f - recover * 0.5f),
+              hipY = 0.80f,
+              torsoLean = lean,
+              upperSpineBend = if (p < 0.28f) -0.16f else 0.24f * (1f - recover * 0.5f),
+              twistYaw = -0.38f * windUp + 0.75f * cleave * (1f - recover * 0.7f),
+              shoulderL = -0.15f + 0.35f * windUp * (1f - recover),
+              elbowL = 1.15f,
+              shoulderR = staffSwing,
+              elbowR = 0.14f + recover * 0.65f,
+              hipL = 0.64f,
+              kneeL = -0.66f,
+              hipR = -0.50f,
+              kneeR = -0.24f,
+              clampFeetToGround = true,
+            )
+          }
+          else -> {
+            StickPose(
+              hipX = if (p < 0.28f) -0.07f * windUp else 0.13f * (1f - recover * 0.5f),
+              hipY = 0.80f,
+              torsoLean = lean,
+              upperSpineBend = if (p < 0.28f) -0.16f else 0.24f * (1f - recover * 0.5f),
+              twistYaw = -0.38f * windUp + 0.75f * cleave * (1f - recover * 0.7f),
+              shoulderL = swing + 0.22f,
+              elbowL = 0.22f + recover * 0.58f,
+              shoulderR = swing,
+              elbowR = 0.16f + recover * 0.58f,
+              hipL = 0.64f,
+              kneeL = -0.66f,
+              hipR = -0.50f,
+              kneeR = -0.24f,
+              clampFeetToGround = true,
+            )
+          }
         }
       }
 
@@ -1523,7 +1637,7 @@ object StickmanRig {
     val t = e.animTime
     val p = if (e.stateDuration > 0.0001f) (1f - (e.stateTimer / e.stateDuration)).coerceIn(0f, 1f) else (t * 2f).coerceIn(0f, 1f)
     return when (e.aiState) {
-      EnemyAIState.DEFEATED, EnemyAIState.KNOCKDOWN -> StickPose(
+      EnemyAIState.DEFEATED -> StickPose(
         hipY = 0.15f,
         torsoLean = -1.46f,
         shoulderL = -0.90f,
@@ -1536,6 +1650,38 @@ object StickmanRig {
         kneeR = -0.22f,
         clampFeetToGround = true,
       )
+      EnemyAIState.KNOCKDOWN -> {
+        if (!e.grounded) {
+          StickPose(
+            hipY = 0.62f,
+            torsoLean = -0.92f,
+            upperSpineBend = -0.16f,
+            shoulderL = -0.65f,
+            elbowL = 0.45f,
+            shoulderR = 0.42f,
+            elbowR = 0.40f,
+            hipL = 0.95f,
+            kneeL = -0.45f,
+            hipR = 0.65f,
+            kneeR = -0.55f,
+            clampFeetToGround = false,
+          )
+        } else {
+          StickPose(
+            hipY = 0.15f,
+            torsoLean = -1.46f,
+            shoulderL = -0.90f,
+            elbowL = 0.25f,
+            shoulderR = -0.70f,
+            elbowR = 0.30f,
+            hipL = 1.46f,
+            kneeL = -0.18f,
+            hipR = 1.32f,
+            kneeR = -0.22f,
+            clampFeetToGround = true,
+          )
+        }
+      }
       EnemyAIState.GET_UP -> {
         val rise = smoothstep(p)
         StickPose(
@@ -1609,60 +1755,113 @@ object StickmanRig {
       )
       EnemyAIState.ATTACK_WINDUP, EnemyAIState.BOSS_SLAM_WINDUP -> {
         val wind = smoothstep(p)
-        StickPose(
-          hipX = -0.06f * wind,
-          hipY = 0.83f,
-          torsoLean = -0.34f * wind,
-          upperSpineBend = -0.14f * wind,
-          twistYaw = -0.42f * wind,
-          shoulderL = -0.45f,
-          elbowL = 0.78f,
-          shoulderR = 0.65f + 1.85f * wind,
-          elbowR = 0.80f - 0.50f * wind,
-          hipL = 0.45f,
-          kneeL = -0.52f,
-          hipR = -0.42f,
-          kneeR = -0.32f,
-          clampFeetToGround = true,
-        )
+        if (e.type.isRanged) {
+          StickPose(
+            hipY = 0.84f,
+            torsoLean = 0.08f,
+            upperSpineBend = 0.06f,
+            twistYaw = 0.22f,
+            shoulderL = 0.68f + 0.35f * wind,
+            elbowL = 0.92f - 0.18f * wind,
+            shoulderR = 0.85f + 0.62f * wind,
+            elbowR = 0.72f - 0.56f * wind,
+            hipL = 0.36f,
+            kneeL = -0.36f,
+            hipR = -0.34f,
+            kneeR = -0.24f,
+            clampFeetToGround = true,
+          )
+        } else {
+          StickPose(
+            hipX = -0.06f * wind,
+            hipY = 0.83f,
+            torsoLean = -0.34f * wind,
+            upperSpineBend = -0.14f * wind,
+            twistYaw = -0.42f * wind,
+            shoulderL = -0.45f,
+            elbowL = 0.78f,
+            shoulderR = 0.65f + 1.85f * wind,
+            elbowR = 0.80f - 0.50f * wind,
+            hipL = 0.45f,
+            kneeL = -0.52f,
+            hipR = -0.42f,
+            kneeR = -0.32f,
+            clampFeetToGround = true,
+          )
+        }
       }
       EnemyAIState.ATTACK_ACTIVE -> {
         val snap = smoothstep(p)
-        StickPose(
-          hipX = 0.10f * snap,
-          hipY = 0.82f,
-          torsoLean = 0.18f + 0.30f * snap,
-          upperSpineBend = 0.14f,
-          twistYaw = 0.56f * snap,
-          shoulderL = 0.18f - 0.35f * snap,
-          elbowL = 1.05f,
-          shoulderR = 2.10f - 0.58f * snap,
-          elbowR = (0.36f - 0.30f * snap).coerceAtLeast(0.06f),
-          hipL = 0.60f,
-          kneeL = -0.58f,
-          hipR = -0.48f,
-          kneeR = -0.22f,
-          clampFeetToGround = true,
-        )
+        if (e.type.isRanged) {
+          val recoil = sin(p * PI_F) * 0.14f
+          StickPose(
+            hipY = 0.84f,
+            torsoLean = 0.08f - recoil,
+            upperSpineBend = 0.05f,
+            twistYaw = 0.24f,
+            shoulderL = 1.02f,
+            elbowL = 0.74f,
+            shoulderR = 1.48f + recoil,
+            elbowR = 0.14f,
+            hipL = 0.36f,
+            kneeL = -0.36f,
+            hipR = -0.34f,
+            kneeR = -0.24f,
+            clampFeetToGround = true,
+          )
+        } else {
+          StickPose(
+            hipX = 0.10f * snap,
+            hipY = 0.82f,
+            torsoLean = 0.18f + 0.30f * snap,
+            upperSpineBend = 0.14f,
+            twistYaw = 0.56f * snap,
+            shoulderL = 0.18f - 0.35f * snap,
+            elbowL = 1.05f,
+            shoulderR = 2.10f - 0.58f * snap,
+            elbowR = (0.36f - 0.30f * snap).coerceAtLeast(0.06f),
+            hipL = 0.60f,
+            kneeL = -0.58f,
+            hipR = -0.48f,
+            kneeR = -0.22f,
+            clampFeetToGround = true,
+          )
+        }
       }
       EnemyAIState.ATTACK_RECOVERY -> {
         val rec = smoothstep(p)
-        StickPose(
-          hipX = 0.08f * (1f - rec),
-          hipY = 0.82f,
-          torsoLean = 0.38f * (1f - rec * 0.75f),
-          upperSpineBend = 0.12f * (1f - rec * 0.7f),
-          twistYaw = 0.32f * (1f - rec),
-          shoulderL = 0.30f,
-          elbowL = 1.15f,
-          shoulderR = 1.35f - rec * 1.10f,
-          elbowR = 0.16f + rec * 0.92f,
-          hipL = 0.48f - rec * 0.20f,
-          kneeL = -0.48f,
-          hipR = -0.42f + rec * 0.18f,
-          kneeR = -0.26f,
-          clampFeetToGround = true,
-        )
+        if (e.type.isRanged) {
+          StickPose(
+            hipY = 0.85f,
+            torsoLean = 0.06f,
+            shoulderL = 0.85f - 0.45f * rec,
+            elbowL = 0.82f + 0.22f * rec,
+            shoulderR = 1.44f - 0.85f * rec,
+            elbowR = 0.18f + 0.68f * rec,
+            hipL = 0.30f,
+            kneeL = -0.32f,
+            hipR = -0.28f,
+            kneeR = -0.24f,
+            clampFeetToGround = true,
+          )
+        } else {
+          StickPose(
+            hipX = 0.08f * (1f - rec),
+            hipY = 0.82f,
+            torsoLean = 0.38f * (1f - rec * 0.75f),
+            upperSpineBend = 0.12f * (1f - rec * 0.7f),
+            twistYaw = 0.32f * (1f - rec),
+            shoulderL = 0.30f,
+            elbowL = 1.15f,
+            shoulderR = 1.35f - rec * 1.10f,
+            elbowR = 0.16f + rec * 0.92f,
+            hipL = 0.48f - rec * 0.20f,
+            kneeL = -0.48f,
+            hipR = -0.42f + rec * 0.18f,
+            kneeR = -0.26f,
+            clampFeetToGround = true,
+          )
+        }
       }
       EnemyAIState.CHASE, EnemyAIState.APPROACH, EnemyAIState.PATROL, EnemyAIState.INVESTIGATE, EnemyAIState.STRAFE, EnemyAIState.FLANK, EnemyAIState.RETREAT -> {
         val speedAbs = abs(e.vx)
@@ -1702,7 +1901,24 @@ object StickmanRig {
         kneeR = -0.3f,
         clampFeetToGround = true,
       )
-      else -> StickPose(clampFeetToGround = true)
+      EnemyAIState.IDLE, EnemyAIState.ALERT -> {
+        val breathe = sin(t * 2.2f)
+        StickPose(
+          hipY = 0.855f + breathe * 0.01f,
+          torsoLean = 0.08f,
+          upperSpineBend = 0.04f + breathe * 0.02f,
+          headTilt = -0.04f,
+          shoulderL = 0.36f + breathe * 0.02f,
+          elbowL = 1.05f,
+          shoulderR = -0.18f - breathe * 0.02f,
+          elbowR = 1.08f,
+          hipL = 0.22f,
+          kneeL = -0.25f,
+          hipR = -0.20f,
+          kneeR = -0.24f,
+          clampFeetToGround = true,
+        )
+      }
     }
   }
 

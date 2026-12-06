@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -33,9 +35,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
@@ -60,6 +64,8 @@ import com.example.ui.theme.ShadowObsidian
 import com.example.ui.theme.ShadowTextPrimary
 import kotlin.math.hypot
 
+private const val JOYSTICK_DEAD_ZONE = 0.09f
+
 @Composable
 fun TouchControlsOverlay(
   input: InputState,
@@ -69,21 +75,28 @@ fun TouchControlsOverlay(
   throwableAmmo: Int = 3,
   modifier: Modifier = Modifier,
 ) {
+  DisposableEffect(input) {
+    onDispose {
+      input.resetAll()
+    }
+  }
+
   BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
     val fitH = if (maxHeight < 395.dp) (maxHeight.value / 395f).coerceIn(0.84f, 1.0f) else 1.0f
     val fitW = if (maxWidth < 685.dp) (maxWidth.value / 685f).coerceIn(0.76f, 1.0f) else 1.0f
     val fitScale = minOf(fitH, fitW)
     val effScale = (controlScale * fitScale).coerceAtMost(if (maxWidth < 685.dp) 1.05f else 1.35f)
+    val minBtn = if (maxWidth >= 600.dp) 48f else 44f
     val joySize = (120f * effScale).coerceAtLeast(94f).dp
-    val btnSize = (48f * effScale).coerceAtLeast(44f).dp
-    val primaryBtn = (56f * effScale).coerceAtLeast(48f).dp
+    val btnSize = (48f * effScale).coerceAtLeast(minBtn).dp
+    val primaryBtn = (56f * effScale).coerceAtLeast(52f).dp
     val gap = if (maxHeight < 390.dp || maxWidth < 685.dp) 6.dp else 8.dp
 
     Row(
       modifier =
         Modifier
           .fillMaxWidth()
-          .windowInsetsPadding(WindowInsets.safeDrawing)
+          .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
           .padding(horizontal = 16.dp, vertical = 8.dp)
           .alpha(controlOpacity),
       horizontalArrangement = Arrangement.SpaceBetween,
@@ -215,6 +228,15 @@ private fun VirtualJoystick(
 ) {
   var knobOffset by remember { mutableStateOf(Offset.Zero) }
   var active by remember { mutableStateOf(false) }
+  val latestOnAxisChange by rememberUpdatedState(onAxisChange)
+
+  DisposableEffect(Unit) {
+    onDispose {
+      active = false
+      knobOffset = Offset.Zero
+      latestOnAxisChange(0f, 0f)
+    }
+  }
 
   Box(
     modifier =
@@ -225,25 +247,52 @@ private fun VirtualJoystick(
         .pointerInput(Unit) {
           awaitPointerEventScope {
             val radius = this.size.width * 0.5f
-            val maxTravel = radius * 0.68f
+            val maxTravel = (radius * 0.68f).coerceAtLeast(1f)
+            var activePointerId: PointerId? = null
             while (true) {
               val event = awaitPointerEvent()
-              val pressedChange = event.changes.firstOrNull { it.pressed }
-              if (pressedChange != null) {
+              if (activePointerId == null) {
+                val down = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                  ?: event.changes.firstOrNull { it.pressed }
+                if (down != null) {
+                  activePointerId = down.id
+                }
+              }
+
+              val tracked = activePointerId?.let { id -> event.changes.firstOrNull { it.id == id } }
+              if (tracked != null && tracked.pressed) {
                 active = true
-                val dx = pressedChange.position.x - radius
-                val dy = pressedChange.position.y - radius
-                val dist = hypot(dx, dy).coerceAtLeast(1f)
-                val clamped = minOf(dist, maxTravel)
-                val nx = (dx / dist) * clamped
-                val ny = (dy / dist) * clamped
-                knobOffset = Offset(nx, ny)
-                onAxisChange((nx / maxTravel).coerceIn(-1f, 1f), (ny / maxTravel).coerceIn(-1f, 1f))
-                pressedChange.consume()
-              } else if (active) {
-                active = false
-                knobOffset = Offset.Zero
-                onAxisChange(0f, 0f)
+                val dx = tracked.position.x - radius
+                val dy = tracked.position.y - radius
+                val dist = hypot(dx, dy)
+                if (dist <= 0.001f) {
+                  knobOffset = Offset.Zero
+                  latestOnAxisChange(0f, 0f)
+                } else {
+                  val clamped = minOf(dist, maxTravel)
+                  val dirX = dx / dist
+                  val dirY = dy / dist
+                  val nx = dirX * clamped
+                  val ny = dirY * clamped
+                  knobOffset = Offset(nx, ny)
+
+                  val rawNorm = (clamped / maxTravel).coerceIn(0f, 1f)
+                  if (rawNorm <= JOYSTICK_DEAD_ZONE) {
+                    latestOnAxisChange(0f, 0f)
+                  } else {
+                    val rescaled = ((rawNorm - JOYSTICK_DEAD_ZONE) / (1f - JOYSTICK_DEAD_ZONE)).coerceIn(0f, 1f)
+                    latestOnAxisChange((dirX * rescaled).coerceIn(-1f, 1f), (dirY * rescaled).coerceIn(-1f, 1f))
+                  }
+                }
+                tracked.consume()
+              } else if (activePointerId != null && (tracked == null || !tracked.pressed)) {
+                activePointerId = null
+                if (active) {
+                  active = false
+                  knobOffset = Offset.Zero
+                  latestOnAxisChange(0f, 0f)
+                }
+                tracked?.consume()
               }
             }
           }
@@ -278,6 +327,16 @@ private fun HoldControlButton(
   onPressChange: (Boolean) -> Unit,
 ) {
   var isPressed by remember { mutableStateOf(false) }
+  val latestOnPressChange by rememberUpdatedState(onPressChange)
+
+  DisposableEffect(Unit) {
+    onDispose {
+      if (isPressed) {
+        isPressed = false
+        latestOnPressChange(false)
+      }
+    }
+  }
 
   Box(
     modifier =
@@ -293,16 +352,26 @@ private fun HoldControlButton(
         .testTag(tag)
         .pointerInput(Unit) {
           awaitPointerEventScope {
+            var activePointerId: PointerId? = null
             while (true) {
               val event = awaitPointerEvent()
-              val down = event.changes.any { it.pressed }
+              if (activePointerId == null) {
+                val down = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                  ?: event.changes.firstOrNull { it.pressed }
+                if (down != null) {
+                  activePointerId = down.id
+                }
+              }
+              val tracked = activePointerId?.let { id -> event.changes.firstOrNull { it.id == id } }
+              val down = tracked != null && tracked.pressed
               if (down != isPressed) {
                 isPressed = down
-                onPressChange(down)
+                latestOnPressChange(down)
               }
-              if (event.type == PointerEventType.Press || event.type == PointerEventType.Move) {
-                event.changes.forEach { it.consume() }
+              if (!down) {
+                activePointerId = null
               }
+              tracked?.consume()
             }
           }
         },
@@ -339,6 +408,13 @@ private fun TapControlButton(
   onTap: () -> Unit,
 ) {
   var isPressed by remember { mutableStateOf(false) }
+  val latestOnTap by rememberUpdatedState(onTap)
+
+  DisposableEffect(Unit) {
+    onDispose {
+      isPressed = false
+    }
+  }
 
   Box(
     modifier =
@@ -354,16 +430,25 @@ private fun TapControlButton(
         .testTag(tag)
         .pointerInput(Unit) {
           awaitPointerEventScope {
+            var activePointerId: PointerId? = null
             while (true) {
               val event = awaitPointerEvent()
-              val anyDown = event.changes.any { it.pressed }
-              if (anyDown && !isPressed) {
-                isPressed = true
-                onTap()
-              } else if (!anyDown && isPressed) {
-                isPressed = false
+              if (activePointerId == null) {
+                val freshDown = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                if (freshDown != null) {
+                  activePointerId = freshDown.id
+                  isPressed = true
+                  latestOnTap()
+                  freshDown.consume()
+                }
+              } else {
+                val tracked = event.changes.firstOrNull { it.id == activePointerId }
+                if (tracked == null || !tracked.pressed) {
+                  activePointerId = null
+                  isPressed = false
+                }
+                tracked?.consume()
               }
-              event.changes.forEach { it.consume() }
             }
           }
         },

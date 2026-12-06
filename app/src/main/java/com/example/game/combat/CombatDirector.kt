@@ -66,7 +66,12 @@ class CombatDirector {
       if (!e.type.isRanged && (e.hasAttackerToken || e.aiState in ATTACK_EXECUTION_STATES)) {
         activeAttackers++
       }
-      if (abs(e.x - playerX) > 13f || e.aiState in TOKEN_RELEASE_STATES) {
+      if (abs(e.x - playerX) > 13f ||
+        abs(e.y - playerY) >= 2.8f ||
+        e.aiState in TOKEN_RELEASE_STATES ||
+        e.aiState == EnemyAIState.INVESTIGATE ||
+        e.aiState == EnemyAIState.SEARCH
+      ) {
         e.hasAttackerToken = false
       }
       if (!e.hasAttackerToken) {
@@ -74,7 +79,7 @@ class CombatDirector {
       }
       if (!e.type.isRanged &&
         !e.hasAttackerToken &&
-        abs(e.y - playerY) < 3.5f &&
+        abs(e.y - playerY) < 2.8f &&
         abs(e.x - playerX) < 11f &&
         e.aiState in ENGAGEMENT_CANDIDATE_STATES
       ) {
@@ -120,6 +125,7 @@ class CombatDirector {
     dt: Float,
     rng: Random,
     callbacks: CombatDirectorCallbacks,
+    playerAttackId: Int = -1,
   ) {
     assignAttackerTokens(enemies, playerX, playerY)
 
@@ -136,6 +142,7 @@ class CombatDirector {
       if (e.hitFlashTimer > 0f) e.hitFlashTimer = (e.hitFlashTimer - dt).coerceAtLeast(0f)
       if (e.attackCooldown > 0f) e.attackCooldown = (e.attackCooldown - dt).coerceAtLeast(0f)
       if (e.dodgeCooldown > 0f) e.dodgeCooldown = (e.dodgeCooldown - dt).coerceAtLeast(0f)
+      if (e.reactionCooldown > 0f) e.reactionCooldown = (e.reactionCooldown - dt).coerceAtLeast(0f)
 
       if (e.poiseRegenDelay > 0f) {
         e.poiseRegenDelay = (e.poiseRegenDelay - dt).coerceAtLeast(0f)
@@ -167,7 +174,7 @@ class CombatDirector {
         EnemyAIState.STUNNED -> {
           e.stateTimer -= dt
           e.vx = PhysicsConfig.expDamp(e.vx, if (e.grounded) PhysicsConfig.KNOCKBACK_GROUND_DAMPING else PhysicsConfig.KNOCKBACK_AIR_DAMPING, dt)
-          if (e.stateTimer <= 0f) {
+          if (e.stateTimer <= 0f && (e.grounded || e.stateTimer <= -0.5f)) {
             e.poise = e.maxPoise * 0.6f
             setEnemyState(e, EnemyAIState.CHASE, 0f)
           }
@@ -205,7 +212,7 @@ class CombatDirector {
           e.facingRight = dirToPlayer > 0f
           e.vx = PhysicsConfig.expDamp(e.vx, 9.5f, dt)
           if (e.stateTimer <= 0f) {
-            if (e.type == EnemyType.DEFENSIVE_FIGHTER && dist < e.type.attackRange + 0.35f && e.attackCooldown <= 0f) {
+            if (e.type == EnemyType.DEFENSIVE_FIGHTER && e.grounded && dist < e.type.attackRange + 0.35f && e.attackCooldown <= 0f) {
               startEnemyAttack(e, isHeavy = false, difficulty = difficulty, callbacks = callbacks)
             } else {
               setEnemyState(e, EnemyAIState.CHASE, 0f)
@@ -285,15 +292,19 @@ class CombatDirector {
         }
 
         EnemyAIState.PATROL, EnemyAIState.IDLE -> {
-          val patrolSpeed = e.type.speed * 0.42f
-          var desiredDir = if (e.facingRight) 1f else -1f
-          if (e.x <= e.patrolMinX) desiredDir = 1f
-          if (e.x >= e.patrolMaxX) desiredDir = -1f
-          if (e.grounded && !CollisionSystem.hasGroundSupportAt(e.x + desiredDir * 0.55f, e.y, platforms)) {
-            desiredDir = -desiredDir
+          if (e.patrolMaxX - e.patrolMinX < 0.25f) {
+            e.vx = PhysicsConfig.expDamp(e.vx, 12f, dt)
+          } else {
+            val patrolSpeed = e.type.speed * 0.42f
+            var desiredDir = if (e.facingRight) 1f else -1f
+            if (e.x <= e.patrolMinX) desiredDir = 1f
+            if (e.x >= e.patrolMaxX) desiredDir = -1f
+            if (e.grounded && !CollisionSystem.hasGroundSupportAt(e.x + desiredDir * 0.55f, e.y, platforms)) {
+              desiredDir = -desiredDir
+            }
+            e.facingRight = desiredDir > 0f
+            e.vx = steerVelocity(e.vx, desiredDir * patrolSpeed, 18f, dt)
           }
-          e.facingRight = desiredDir > 0f
-          e.vx = steerVelocity(e.vx, desiredDir * patrolSpeed, 18f, dt)
           val suspiciousRange = if (e.type.isBoss) 16f else 12.2f
           if (dist < suspiciousRange && canSeePlayer) {
             setEnemyState(e, EnemyAIState.SUSPICIOUS, 0.45f)
@@ -335,8 +346,10 @@ class CombatDirector {
         EnemyAIState.SEARCH -> {
           e.vx = PhysicsConfig.expDamp(e.vx, 10f, dt)
           e.stateTimer -= dt
-          if (e.stateTimer <= 0.8f && ((e.stateTimer * 10f).toInt() % 5 == 0)) {
+          e.searchFlipTimer -= dt
+          if (e.searchFlipTimer <= 0f) {
             e.facingRight = !e.facingRight
+            e.searchFlipTimer = 0.55f
           }
           if (canSeePlayer && dist < 12f) {
             setEnemyState(e, EnemyAIState.CHASE, 0f)
@@ -377,9 +390,19 @@ class CombatDirector {
           if (canSeePlayer) e.lastKnownPlayerX = playerX
           val phaseSpeed = if (e.bossPhase == 2) 1.2f else 1f
 
-          // Context-aware defensive reaction to telegraphed player strike in front
+          // Context-aware defensive reaction evaluated once per incoming player attack (frame-rate independent)
           val playerInFront = CombatSystem.isWithinFrontalGuardArc(e.x, e.facingRight, playerX)
-          if (playerAttackingWindup && dist < 2.3f && dy < 1.3f && playerInFront && e.grounded) {
+          if (playerAttackingWindup &&
+            playerAttackId != -1 &&
+            e.lastReactedPlayerAttackId != playerAttackId &&
+            e.reactionCooldown <= 0f &&
+            dist < 2.3f &&
+            dy < 1.3f &&
+            playerInFront &&
+            e.grounded
+          ) {
+            e.lastReactedPlayerAttackId = playerAttackId
+            e.reactionCooldown = 0.35f
             if ((e.type == EnemyType.ELITE_OPERATIVE || e.type == EnemyType.FAST_ATTACKER) && e.dodgeCooldown <= 0f && rng.nextFloat() < 0.42f) {
               setEnemyState(e, EnemyAIState.DODGE, 0.28f)
               e.dodgeCooldown = 2.4f
@@ -412,7 +435,7 @@ class CombatDirector {
               }
               else -> {
                 e.vx = PhysicsConfig.expDamp(e.vx, 12f, dt)
-                if (e.attackCooldown <= 0f && canSeePlayer) {
+                if (e.grounded && e.attackCooldown <= 0f && canSeePlayer) {
                   setEnemyState(e, EnemyAIState.ATTACK_WINDUP, 0.46f / difficulty.enemyAggressionMult)
                 }
               }
@@ -426,7 +449,7 @@ class CombatDirector {
             e.vx = steerVelocity(e.vx, targetVx, 22f, dt)
           } else {
             e.vx = PhysicsConfig.expDamp(e.vx, 12f, dt)
-            if (e.attackCooldown <= 0f && dy < 1.6f) {
+            if (e.grounded && e.attackCooldown <= 0f && dy < 1.6f) {
               if (e.type.isBoss && e.bossPhase == 2 && rng.nextFloat() < 0.36f) {
                 setEnemyState(e, EnemyAIState.BOSS_SLAM_WINDUP, 0.68f)
                 callbacks.onEnemyCallout(e.x, e.y + 2.4f, "SHOCKWAVE!", 0xFFF59E0B)
@@ -462,6 +485,10 @@ class CombatDirector {
     e.stateDuration = duration.coerceAtLeast(0f)
     e.stateTimer = e.stateDuration
     e.animTime = 0f
+    e.hasPrevStrikeSample = false
+    if (newState == EnemyAIState.SEARCH) {
+      e.searchFlipTimer = 0.45f
+    }
   }
 
   private fun startEnemyAttack(

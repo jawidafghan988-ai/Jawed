@@ -528,25 +528,38 @@ object CollisionSystem {
     var t0 = 0f
     var t1 = 1f
 
-    val p = floatArrayOf(-dx, dx, -dy, dy)
-    val q = floatArrayOf(x1 - minX, maxX - x1, y1 - minY, maxY - y1)
-
-    for (i in 0 until 4) {
-      val pi = p[i]
-      val qi = q[i]
-      if (abs(pi) < 1e-6f) {
-        if (qi < 0f) return false
-      } else {
-        val t = qi / pi
-        if (pi < 0f) {
-          if (t > t1) return false
-          if (t > t0) t0 = t
-        } else {
-          if (t < t0) return false
-          if (t < t1) t1 = t
-        }
+    if (abs(dx) < 1e-6f) {
+      if (x1 < minX || x1 > maxX) return false
+    } else {
+      val invDx = 1f / dx
+      var tx0 = (minX - x1) * invDx
+      var tx1 = (maxX - x1) * invDx
+      if (tx0 > tx1) {
+        val tmp = tx0
+        tx0 = tx1
+        tx1 = tmp
       }
+      if (tx0 > t0) t0 = tx0
+      if (tx1 < t1) t1 = tx1
+      if (t0 > t1) return false
     }
+
+    if (abs(dy) < 1e-6f) {
+      if (y1 < minY || y1 > maxY) return false
+    } else {
+      val invDy = 1f / dy
+      var ty0 = (minY - y1) * invDy
+      var ty1 = (maxY - y1) * invDy
+      if (ty0 > ty1) {
+        val tmp = ty0
+        ty0 = ty1
+        ty1 = tmp
+      }
+      if (ty0 > t0) t0 = ty0
+      if (ty1 < t1) t1 = ty1
+      if (t0 > t1) return false
+    }
+
     return t0 <= t1
   }
 
@@ -585,17 +598,25 @@ object CollisionSystem {
     maxY: Float,
   ): Float {
     if (segmentIntersectsAabb(ax, ay, bx, by, minX, minY, maxX, maxY)) return 0f
-    // Sample closest points along segment (fast exact-enough check for small segments)
-    var bestSq = Float.MAX_VALUE
-    for (i in 0..4) {
-      val t = i * 0.25f
-      val sx = ax + (bx - ax) * t
-      val sy = ay + (by - ay) * t
-      val cx = sx.coerceIn(minX, maxX)
-      val cy = sy.coerceIn(minY, maxY)
-      val dSq = (sx - cx) * (sx - cx) + (sy - cy) * (sy - cy)
-      if (dSq < bestSq) bestSq = dSq
-    }
+
+    val caX = ax.coerceIn(minX, maxX)
+    val caY = ay.coerceIn(minY, maxY)
+    var bestSq = (ax - caX) * (ax - caX) + (ay - caY) * (ay - caY)
+
+    val cbX = bx.coerceIn(minX, maxX)
+    val cbY = by.coerceIn(minY, maxY)
+    val dB = (bx - cbX) * (bx - cbX) + (by - cbY) * (by - cbY)
+    if (dB < bestSq) bestSq = dB
+
+    val d0 = distanceSquaredPointToSegment(minX, minY, ax, ay, bx, by)
+    if (d0 < bestSq) bestSq = d0
+    val d1 = distanceSquaredPointToSegment(maxX, minY, ax, ay, bx, by)
+    if (d1 < bestSq) bestSq = d1
+    val d2 = distanceSquaredPointToSegment(minX, maxY, ax, ay, bx, by)
+    if (d2 < bestSq) bestSq = d2
+    val d3 = distanceSquaredPointToSegment(maxX, maxY, ax, ay, bx, by)
+    if (d3 < bestSq) bestSq = d3
+
     return kotlin.math.sqrt(bestSq)
   }
 
