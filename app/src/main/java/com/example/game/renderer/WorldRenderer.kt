@@ -3,6 +3,7 @@ package com.example.game.renderer
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -44,6 +45,7 @@ object WorldRenderer {
   private val diamondPath = Path()
   private val beamPath = Path()
   private val slashPath = Path()
+  private val skylinePath = Path()
 
   private val PLAYER_ATTACK_STATES =
     setOf(
@@ -55,7 +57,7 @@ object WorldRenderer {
       PlayerState.SLIDE_ATTACK,
     )
 
-  fun render(scope: DrawScope, engine: GameEngine, timeSec: Float, dt: Float = 1f / 60f) {
+  fun render(scope: DrawScope, engine: GameEngine, timeSec: Float, dt: Float = 1f / 60f, textureLibrary: GameTextureLibrary? = null) {
     val w = scope.size.width
     val h = scope.size.height
     if (w <= 0f || h <= 0f) return
@@ -100,8 +102,8 @@ object WorldRenderer {
       drawCircle(Color(0xFFE2E8F0), radius = h * 0.055f, center = moonCenter)
 
       // 2. Parallax Distant City Skyline
-      drawParallaxSkyline(w, h, camX, factor = 0.16f, baseColor = Color(theme.skyTopHex).copy(alpha = 0.9f), windowAlpha = 0.08f, count = 18, seedOffset = 0)
-      drawParallaxSkyline(w, h, camX, factor = 0.34f, baseColor = Color(theme.skyMidHex), windowAlpha = 0.18f, count = 14, seedOffset = 7)
+      drawParallaxSkyline(w, h, camX, factor = 0.16f, baseColor = Color(theme.skyTopHex).copy(alpha = 0.9f), windowAlpha = 0.08f, count = 18, seedOffset = 0, textureLibrary = textureLibrary, chapterIndex = engine.currentChapter)
+      drawParallaxSkyline(w, h, camX, factor = 0.34f, baseColor = Color(theme.skyMidHex), windowAlpha = 0.18f, count = 14, seedOffset = 7, textureLibrary = textureLibrary, chapterIndex = engine.currentChapter)
 
       // Subtle horizon fog band
       drawRect(
@@ -112,7 +114,7 @@ object WorldRenderer {
 
       // 3. 3D-Extruded Props behind main lane
       for (prop in engine.props) {
-        drawWorldProp(prop, ::project, ppm, timeSec)
+        drawWorldProp(prop, ::project, ppm, timeSec, textureLibrary, engine.currentChapter)
       }
 
       // 4. 3D-Extruded Platforms, Ladders, and Pipe Walkways
@@ -198,6 +200,10 @@ object WorldRenderer {
         topPath.lineTo(blTop.x, blTop.y)
         topPath.close()
         drawPath(topPath, color = topColor)
+        textureLibrary?.platformTexture(plat.kind, engine.currentChapter + 2)?.let { material ->
+          val bounds = Rect(minOf(flTop.x, frTop.x, brTop.x, blTop.x), minOf(flTop.y, frTop.y, brTop.y, blTop.y), maxOf(flTop.x, frTop.x, brTop.x, blTop.x), maxOf(flTop.y, frTop.y, brTop.y, blTop.y))
+          drawMaterialTexture(topPath, material, bounds, alpha = 0.24f)
+        }
 
         sidePath.reset()
         sidePath.moveTo(frTop.x, frTop.y)
@@ -214,6 +220,10 @@ object WorldRenderer {
         frontPath.lineTo(flBot.x, flBot.y)
         frontPath.close()
         drawPath(frontPath, color = frontColor)
+        textureLibrary?.platformTexture(plat.kind, engine.currentChapter)?.let { material ->
+          val bounds = Rect(minOf(flTop.x, frTop.x, frBot.x, flBot.x), minOf(flTop.y, frTop.y, frBot.y, flBot.y), maxOf(flTop.x, frTop.x, frBot.x, flBot.x), maxOf(flTop.y, frTop.y, frBot.y, flBot.y))
+          drawMaterialTexture(frontPath, material, bounds, alpha = 0.38f)
+        }
 
         if (plat.kind == PlatformKind.ROOFTOP && plat.height > 4f) {
           val cols = ((plat.width / 2.2f).toInt()).coerceIn(1, 14)
@@ -307,6 +317,10 @@ object WorldRenderer {
         frontPath.lineTo(flb.x, flb.y)
         frontPath.close()
         drawPath(frontPath, color = bodyC)
+        textureLibrary?.obstacleTexture(obs.kind, engine.currentChapter)?.let { material ->
+          val bounds = Rect(minOf(flt.x, frt.x, frb.x, flb.x), minOf(flt.y, frt.y, frb.y, flb.y), maxOf(flt.x, frt.x, frb.x, flb.x), maxOf(flt.y, frt.y, frb.y, flb.y))
+          drawMaterialTexture(frontPath, material, bounds, alpha = 0.42f)
+        }
 
         drawLine(accentC, flt, frt, strokeWidth = 3f)
         if (obs.kind == ObstacleKind.SLIDE_OVERHEAD) {
@@ -402,6 +416,7 @@ object WorldRenderer {
           weapon = if (e.type.isBoss) com.example.game.model.WeaponType.COMBAT_SWORD else com.example.game.model.WeaponType.UNARMED,
           isAttacking = e.aiState == EnemyAIState.ATTACK_ACTIVE,
           visorColor = rim,
+          textureLibrary = textureLibrary,
         )
 
         // Awareness / Combat Status Badges
@@ -519,6 +534,7 @@ object WorldRenderer {
         drawScarf = true,
         velX = engine.vx,
         timeSec = timeSec,
+        textureLibrary = textureLibrary,
       )
 
       // Strike / Weapon Arc Trail VFX synchronized strictly with AttackPhase.ACTIVE & skeletal strike anchor
@@ -682,6 +698,8 @@ object WorldRenderer {
     windowAlpha: Float,
     count: Int,
     seedOffset: Int,
+    textureLibrary: GameTextureLibrary?,
+    chapterIndex: Int,
   ) {
     val tileW = w * 1.4f
     val shift = (camX * factor * 24f) % tileW
@@ -694,6 +712,20 @@ object WorldRenderer {
         val bh = h * (0.34f + hash * 0.052f)
         val topY = h - bh
         drawRect(baseColor, topLeft = Offset(x, topY), size = Size(colW + 1f, bh))
+        if (textureLibrary != null) {
+          val bounds = Rect(x, topY, x + colW + 1f, h)
+          skylinePath.reset()
+          skylinePath.addRect(bounds)
+          drawMaterialTexture(skylinePath, textureLibrary.material(i * 7 + seedOffset + chapterIndex * 11), bounds, alpha = 0.22f)
+        }
+        val roofSeed = (i * 17 + seedOffset + chapterIndex * 3) % 7
+        if (roofSeed == 0) {
+          drawRect(Color(0xFF263449), Offset(x + colW * 0.12f, topY - 5f), Size(colW * 0.76f, 5f))
+          drawLine(Color(0xFF64748B).copy(alpha = 0.55f), Offset(x + colW * 0.18f, topY - 7f), Offset(x + colW * 0.82f, topY - 7f), strokeWidth = 1.2f)
+        } else if (roofSeed == 3) {
+          drawLine(Color(0xFF475569).copy(alpha = 0.65f), Offset(x + colW * 0.35f, topY), Offset(x + colW * 0.35f, topY - h * 0.08f), strokeWidth = 2f)
+          drawCircle(Color(0xFFF59E0B).copy(alpha = 0.6f), radius = 2.4f, center = Offset(x + colW * 0.35f, topY - h * 0.08f))
+        }
         if (windowAlpha > 0f && hash % 2 == 0) {
           val winW = colW * 0.16f
           for (wy in 0 until 3) {
@@ -713,6 +745,8 @@ object WorldRenderer {
     project: (Float, Float, Float) -> Offset,
     ppm: Float,
     timeSec: Float,
+    textureLibrary: GameTextureLibrary?,
+    chapterIndex: Int,
   ) {
     val accent = Color(prop.accentColor)
     when (prop.kind) {
@@ -726,6 +760,10 @@ object WorldRenderer {
         val tl = project(prop.x, prop.y + prop.height, prop.z)
         val br = project(prop.x + prop.width, prop.y + 1.3f, prop.z)
         drawRect(Color(0xFF1A2639), topLeft = tl, size = Size((br.x - tl.x).coerceAtLeast(4f), (br.y - tl.y).coerceAtLeast(4f)))
+        val bounds = Rect(tl.x, tl.y, maxOf(tl.x + 4f, br.x), maxOf(tl.y + 4f, br.y))
+        skylinePath.reset()
+        skylinePath.addRect(bounds)
+        textureLibrary?.let { drawMaterialTexture(skylinePath, it.material(12 + chapterIndex * 3), bounds, alpha = 0.5f) }
         drawLine(accent.copy(alpha = 0.5f), tl, Offset(br.x, tl.y), strokeWidth = 2.5f)
       }
       PropKind.NEON_BILLBOARD -> {
@@ -733,6 +771,10 @@ object WorldRenderer {
         val br = project(prop.x + prop.width, prop.y, prop.z)
         val sz = Size((br.x - tl.x).coerceAtLeast(8f), (br.y - tl.y).coerceAtLeast(8f))
         drawRect(Color(0xFF0E1729), topLeft = tl, size = sz)
+        val bounds = Rect(tl.x, tl.y, tl.x + sz.width, tl.y + sz.height)
+        skylinePath.reset()
+        skylinePath.addRect(bounds)
+        textureLibrary?.let { drawMaterialTexture(skylinePath, it.material(40 + chapterIndex * 5), bounds, alpha = 0.5f) }
         drawRect(accent.copy(alpha = 0.75f), topLeft = tl, size = sz, style = Stroke(width = 3f))
         if (prop.label.isNotEmpty()) {
           textPaint.color = accent.toArgb()
@@ -759,6 +801,10 @@ object WorldRenderer {
         val tl = project(prop.x, prop.y + prop.height, prop.z)
         val br = project(prop.x + prop.width, prop.y, prop.z)
         drawRect(Color(0xFF1E293B), topLeft = tl, size = Size((br.x - tl.x).coerceAtLeast(6f), (br.y - tl.y).coerceAtLeast(4f)))
+        val bounds = Rect(tl.x, tl.y, maxOf(tl.x + 6f, br.x), maxOf(tl.y + 4f, br.y))
+        skylinePath.reset()
+        skylinePath.addRect(bounds)
+        textureLibrary?.let { drawMaterialTexture(skylinePath, it.material(48 + chapterIndex * 3), bounds, alpha = 0.48f) }
         for (i in 0..2) {
           val phase = ((timeSec * 0.9f + i * 0.33f) % 1f)
           val sp = project(prop.x + prop.width * 0.5f + sin(timeSec * 3f + i) * 0.2f, prop.y + prop.height + phase * 1.8f, prop.z)
@@ -769,12 +815,20 @@ object WorldRenderer {
         val tl = project(prop.x, prop.y + prop.height + 1.8f, prop.z)
         val br = project(prop.x + prop.width, prop.y + 1.8f, prop.z)
         drawRect(Color(0xFF283548), topLeft = tl, size = Size((br.x - tl.x).coerceAtLeast(8f), (br.y - tl.y).coerceAtLeast(4f)))
+        val bounds = Rect(tl.x, tl.y, maxOf(tl.x + 8f, br.x), maxOf(tl.y + 4f, br.y))
+        skylinePath.reset()
+        skylinePath.addRect(bounds)
+        textureLibrary?.let { drawMaterialTexture(skylinePath, it.material(16 + chapterIndex * 7), bounds, alpha = 0.42f) }
         drawLine(Color(0xFF64748B), tl, Offset(br.x, tl.y), strokeWidth = 2f)
       }
       PropKind.VENT_UNIT -> {
         val tl = project(prop.x, prop.y + prop.height, prop.z)
         val br = project(prop.x + prop.width, prop.y, prop.z)
         drawRect(Color(0xFF1E293B), topLeft = tl, size = Size((br.x - tl.x).coerceAtLeast(4f), (br.y - tl.y).coerceAtLeast(4f)))
+        val bounds = Rect(tl.x, tl.y, maxOf(tl.x + 4f, br.x), maxOf(tl.y + 4f, br.y))
+        skylinePath.reset()
+        skylinePath.addRect(bounds)
+        textureLibrary?.let { drawMaterialTexture(skylinePath, it.material(8 + chapterIndex * 5), bounds, alpha = 0.5f) }
       }
       PropKind.SEARCHLIGHT -> {
         val base = project(prop.x, prop.y, prop.z)
