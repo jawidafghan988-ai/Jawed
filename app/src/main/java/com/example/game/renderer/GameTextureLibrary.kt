@@ -18,7 +18,7 @@ import kotlin.math.floor
 
 /** Lazy, bounded cache for 1,000 unique materials stored in ten 100-file packs. */
 class GameTextureLibrary private constructor(private val assets: AssetManager) {
-  private val cache = object : LruCache<Int, ImageBitmap>(TEXTURE_COUNT) {
+  private val cache = object : LruCache<Int, ImageBitmap>(TEXTURE_COUNT * TILE_BYTES_KB) {
     override fun sizeOf(key: Int, value: ImageBitmap): Int = TILE_BYTES_KB
   }
   private val loadedPacks = HashSet<Int>()
