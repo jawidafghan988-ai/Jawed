@@ -1,6 +1,7 @@
 package com.example.game.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
@@ -234,6 +236,11 @@ fun MainMenuScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
+            Image(
+              painter = painterResource(R.drawable.ic_shadow_blade),
+              contentDescription = null,
+              modifier = Modifier.size(24.dp),
+            )
             Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ShadowCrimson))
             Text(
               text = stringResource(R.string.branding_production),
