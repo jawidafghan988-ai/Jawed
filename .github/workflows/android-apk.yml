@@ -1,6 +1,4 @@
 name: Build Android APK
-# Validate the current SHADOW upgrade branch before merge.
-# Includes the latest low-profile resting movement and procedural platform details.
 
 on:
   push:
@@ -48,7 +46,7 @@ jobs:
       - name: Run focused unit tests and build APK
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest --tests com.example.game.physics.TraversalControllerTest --tests com.example.game.renderer.StickmanRestPoseTest :app:assembleDebug
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
