@@ -13,7 +13,7 @@ This upgrade keeps the existing Kotlin/Jetpack Compose 2.5D game architecture. I
 
 The new TraversalController class is a deterministic, fixed-step decision module. It classifies obstacle height and chooses between a standard vault and a Kong vault using horizontal speed thresholds. GameEngine now consults this selector before starting its existing vault animation and collision checks.
 
-The module also defines reusable rules for slide decay, wall running/jumping, and ledge interactions. Existing dedicated engine systems continue to own the actual movement, collision response, and timed animation execution.
+The module also defines reusable rules for slide decay, wall running/jumping, and ledge interactions. Slide entry now preserves the player's approach direction and momentum, applies a bounded launch boost, and requires a minimum running speed instead of forcing every slide to the same high velocity. Existing dedicated engine systems continue to own the actual movement, collision response, and timed animation execution.
 
 ## Rendering changes
 
