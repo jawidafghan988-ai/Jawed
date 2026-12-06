@@ -66,4 +66,25 @@ class TraversalControllerTest {
     assertEquals(0.42f, CollisionSystem.playerHeightForState(com.example.game.model.PlayerState.REST_LYING), 0.0001f)
   }
 
+  @Test
+  fun lowCeilingPreventsStandingExpansion() {
+    val previous = TraversalState(
+      stance = BodyStance.CROUCHING,
+      colliderHeight = TraversalTuning.CROUCH_HEIGHT,
+    )
+    val result = TraversalController.step(
+      previous = previous,
+      input = TraversalInput(
+        moveX = 0f,
+        crouchHeld = false,
+        grounded = true,
+        clearanceAboveFeet = 1.1f,
+      ),
+      horizontalVelocity = 0f,
+      dt = 1f / 60f,
+    )
+    assertEquals(BodyStance.CROUCHING, result.state.stance)
+    assertTrue(result.colliderHeight <= TraversalTuning.CROUCH_HEIGHT)
+  }
+
 }
