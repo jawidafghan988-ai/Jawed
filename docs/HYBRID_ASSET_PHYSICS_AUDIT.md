@@ -1,6 +1,6 @@
 # SHADOW: THE LAST RUN — Hybrid Asset & Physics Audit Plan
 
-Status: research and integration plan only. No third-party art or physics dependency has been merged into gameplay yet.
+Status: partial implementation committed on the audit branch. An original vector blade asset is now integrated into the main-menu brand lockup; weapon rendering has additional metallic edge and crossguard detail; focused PhysicsConfig unit tests have been added. No third-party asset pack or physics dependency has been imported.
 
 ## Approved direction
 
@@ -130,6 +130,21 @@ Do not tune constants from intuition alone. Add regression tests around each rep
 - All baseline tests pass; new regression tests pass; debug APK builds successfully.
 - Report CI/emulator/device evidence separately.
 
-## Current limitation
+## Implementation update — 2026-12-06
 
-The GitHub repository connector can inspect and commit text files, but this workflow does not provide a local checkout, binary asset upload, Gradle execution, emulator, or physical-device control. Therefore this branch currently records the verified architecture and implementation plan only. Actual binary asset integration and build/test execution require a code workspace/Work session or a local Termux checkout with Gradle and Android SDK available.
+### Completed on `feature/hybrid-assets-physics-audit`
+- Added `app/src/main/res/drawable/ic_shadow_blade.xml`, an original vector blade graphic, and integrated it into the main-menu brand lockup. This is a shipped Android drawable resource, not an unused file.
+- Enhanced the existing procedural weapon rendering in `StickmanRig.drawStickman()` with a restrained metallic edge highlight and crossguard. The hand anchor, weapon length, attack definitions, and world-space hitbox calculations were not changed.
+- Reduced motion-afterimage opacity in `WorldRenderer.kt` from `0.42` to `0.18` to reduce the distracting ghost silhouette noted during gameplay review.
+- Added `PhysicsConfigTest.kt` covering jump-height/velocity consistency, non-positive jump height, zero-delta damping, and damping direction/magnitude.
+- Updated `.github/workflows/android-apk.yml` to run `:app:testDebugUnitTest` before `:app:assembleDebug` on the audit branch and `main`.
+
+### Physics findings
+The inspected solver already uses a fixed-step simulation, bounded continuous substeps, step-up and step-down handling, headroom checks, and highest-valid-support selection. The inspected values do not establish a reproducible defect, so no physics constants or collision response behavior were changed. The new tests protect the pure physics configuration math; collision edge-case coverage still needs dedicated fixture tests and runtime replay evidence.
+
+### Still outstanding
+- A complete set of in-game environment, weapon, and VFX raster assets has not been imported. The current original vector weapon graphic is used in the menu; in-game weapons remain procedurally rendered with the new material detail.
+- No verified defect currently justifies replacing or retuning the custom collision solver.
+- CI test/build results and a fresh APK artifact must be verified from the latest GitHub Actions run. Physical-device validation on the target Samsung Galaxy S21 Ultra / Android 15 remains separate.
+
+Do not treat the older APK artifact as the output of this branch. Report build and test status only after inspecting the latest workflow run and its artifact.
