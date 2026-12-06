@@ -118,6 +118,40 @@ data class StickPose(
   }
 }
 
+data class WorldRectBox(
+  val minX: Float,
+  val minY: Float,
+  val maxX: Float,
+  val maxY: Float,
+  val label: String,
+)
+
+data class WorldSkeletonAnchors(
+  val hipX: Float,
+  val hipY: Float,
+  val chestX: Float,
+  val chestY: Float,
+  val headX: Float,
+  val headY: Float,
+  val elbowLX: Float,
+  val elbowLY: Float,
+  val handLX: Float,
+  val handLY: Float,
+  val elbowRX: Float,
+  val elbowRY: Float,
+  val handRX: Float,
+  val handRY: Float,
+  val footLX: Float,
+  val footLY: Float,
+  val footRX: Float,
+  val footRY: Float,
+  val weaponBaseX: Float,
+  val weaponBaseY: Float,
+  val weaponTipX: Float,
+  val weaponTipY: Float,
+  val hurtboxes: List<WorldRectBox>,
+)
+
 object StickmanRig {
 
   private const val PI_F = PI.toFloat()
@@ -970,111 +1004,228 @@ object StickmanRig {
       }
 
       PlayerState.ATTACK_1 -> {
-        val p = normP(0.25f)
-        // Coil (0..0.22) -> Snap extension (0.22..0.58) -> Follow-through recover (0.58..1.0)
+        val p = normP(0.27f)
+        // Kinetic chain: Rear guard & coil (0..0.24) -> Snap extension (0.24..0.60) -> Follow-through guard recovery (0.60..1.0)
         val snap =
           when {
-            p < 0.22f -> -smoothstep(p / 0.22f) * 0.35f
-            p < 0.56f -> -0.35f + smoothstep((p - 0.22f) / 0.34f) * 1.35f
-            else -> 1.0f - smoothstep((p - 0.56f) / 0.44f) * 0.72f
+            p < 0.24f -> -smoothstep(p / 0.24f) * 0.36f
+            p < 0.58f -> -0.36f + smootherstep((p - 0.24f) / 0.34f) * 1.36f
+            else -> 1.0f - smoothstep((p - 0.58f) / 0.42f) * 0.74f
           }
-        StickPose(
-          hipX = 0.07f * snap,
-          hipY = 0.83f - abs(snap) * 0.02f,
-          torsoLean = 0.10f + 0.24f * snap,
-          upperSpineBend = 0.08f + 0.10f * snap,
-          twistYaw = 0.42f * snap,
-          shoulderL = 0.18f - snap * 0.35f,
-          elbowL = 1.12f,
-          shoulderR = 0.30f + 1.28f * snap,
-          elbowR = (0.92f - 0.84f * maxOf(0f, snap)).coerceAtLeast(0.06f),
-          hipL = 0.50f,
-          kneeL = -0.50f,
-          hipR = -0.44f,
-          kneeR = -0.24f,
-          clampFeetToGround = true,
-        )
+        val forward = maxOf(0f, snap)
+        when (weapon) {
+          WeaponType.SHORT_BLADE -> StickPose(
+            hipX = 0.08f * snap,
+            hipY = 0.82f - abs(snap) * 0.02f,
+            torsoLean = 0.14f + 0.26f * snap,
+            upperSpineBend = 0.08f + 0.10f * snap,
+            twistYaw = 0.48f * snap,
+            shoulderL = 0.36f - forward * 0.45f,
+            elbowL = 1.24f,
+            shoulderR = 0.28f + 1.35f * snap,
+            elbowR = (0.98f - 0.88f * forward).coerceAtLeast(0.08f),
+            hipL = 0.52f,
+            kneeL = -0.52f,
+            hipR = -0.46f,
+            kneeR = -0.26f,
+            clampFeetToGround = true,
+          )
+          WeaponType.COMBAT_SWORD -> StickPose(
+            hipX = 0.10f * snap,
+            hipY = 0.80f,
+            torsoLean = 0.10f + 0.28f * snap,
+            upperSpineBend = 0.10f + 0.12f * snap,
+            twistYaw = 0.55f * snap,
+            shoulderL = 0.45f - forward * 0.35f,
+            elbowL = 1.05f,
+            shoulderR = 2.05f - 1.10f * forward,
+            elbowR = (0.48f - 0.35f * forward).coerceAtLeast(0.08f),
+            hipL = 0.58f,
+            kneeL = -0.56f,
+            hipR = -0.48f,
+            kneeR = -0.26f,
+            clampFeetToGround = true,
+          )
+          WeaponType.LONG_STAFF -> StickPose(
+            hipX = 0.12f * snap,
+            hipY = 0.81f,
+            torsoLean = 0.16f + 0.24f * snap,
+            upperSpineBend = 0.08f,
+            twistYaw = 0.38f * snap,
+            shoulderL = 0.92f + 0.42f * forward,
+            elbowL = (1.15f - 0.55f * forward).coerceAtLeast(0.18f),
+            shoulderR = 0.18f + 1.35f * forward,
+            elbowR = (1.05f - 0.95f * forward).coerceAtLeast(0.08f),
+            hipL = 0.56f,
+            kneeL = -0.52f,
+            hipR = -0.50f,
+            kneeR = -0.24f,
+            clampFeetToGround = true,
+          )
+          WeaponType.ENERGY_WEAPON -> StickPose(
+            hipX = 0.09f * snap,
+            hipY = 0.82f,
+            torsoLean = 0.12f + 0.24f * snap,
+            upperSpineBend = 0.10f * snap,
+            twistYaw = 0.52f * snap,
+            shoulderL = 0.30f - forward * 0.32f,
+            elbowL = 1.15f,
+            shoulderR = 0.42f + 1.24f * snap,
+            elbowR = (0.85f - 0.78f * forward).coerceAtLeast(0.06f),
+            hipL = 0.54f,
+            kneeL = -0.52f,
+            hipR = -0.46f,
+            kneeR = -0.24f,
+            clampFeetToGround = true,
+          )
+          WeaponType.UNARMED -> StickPose(
+            hipX = 0.08f * snap,
+            hipY = 0.83f - abs(snap) * 0.02f,
+            torsoLean = 0.10f + 0.24f * snap,
+            upperSpineBend = 0.08f + 0.10f * snap,
+            twistYaw = 0.44f * snap,
+            shoulderL = 0.26f - forward * 0.32f,
+            elbowL = 1.26f,
+            shoulderR = 0.32f + 1.28f * snap,
+            elbowR = (0.94f - 0.88f * forward).coerceAtLeast(0.06f),
+            hipL = 0.50f,
+            kneeL = -0.50f,
+            hipR = -0.44f,
+            kneeR = -0.24f,
+            clampFeetToGround = true,
+          )
+        }
       }
 
       PlayerState.ATTACK_2 -> {
-        val p = normP(0.25f)
+        val p = normP(0.28f)
         val snap =
           when {
-            p < 0.20f -> -smoothstep(p / 0.20f) * 0.35f
-            p < 0.56f -> -0.35f + smoothstep((p - 0.20f) / 0.36f) * 1.35f
-            else -> 1.0f - smoothstep((p - 0.56f) / 0.44f) * 0.72f
+            p < 0.22f -> -smoothstep(p / 0.22f) * 0.36f
+            p < 0.58f -> -0.36f + smootherstep((p - 0.22f) / 0.36f) * 1.36f
+            else -> 1.0f - smoothstep((p - 0.58f) / 0.42f) * 0.74f
           }
+        val forward = maxOf(0f, snap)
         val useMainHand = weapon != WeaponType.UNARMED
         StickPose(
-          hipX = 0.09f * snap,
-          hipY = 0.82f,
-          torsoLean = 0.12f + 0.28f * snap,
+          hipX = 0.10f * snap,
+          hipY = 0.81f,
+          torsoLean = 0.14f + 0.28f * snap,
           upperSpineBend = 0.10f + 0.12f * snap,
-          twistYaw = -0.48f * snap,
-          shoulderL = if (useMainHand) -0.25f else 0.30f + 1.32f * snap,
-          elbowL = if (useMainHand) 1.05f else (0.90f - 0.82f * maxOf(0f, snap)).coerceAtLeast(0.06f),
-          shoulderR = if (useMainHand) (2.15f - 1.55f * maxOf(0f, snap)) else -0.38f,
-          elbowR = if (useMainHand) 0.18f else 1.15f,
-          hipL = 0.56f,
+          twistYaw = -0.56f * snap,
+          shoulderL = if (useMainHand) (0.20f - 0.45f * forward) else (0.30f + 1.34f * snap),
+          elbowL = if (useMainHand) 1.08f else (0.92f - 0.86f * forward).coerceAtLeast(0.06f),
+          shoulderR = if (useMainHand) (2.18f - 1.58f * forward) else -0.36f,
+          elbowR = if (useMainHand) (0.35f - 0.26f * forward).coerceAtLeast(0.08f) else 1.22f,
+          hipL = 0.58f,
           kneeL = -0.56f,
-          hipR = -0.46f,
-          kneeR = -0.20f,
+          hipR = -0.48f,
+          kneeR = -0.22f,
           clampFeetToGround = true,
         )
       }
 
       PlayerState.ATTACK_3 -> {
-        val p = normP(0.36f)
-        val ext = sin(p * PI_F)
-        StickPose(
-          hipY = 0.90f,
-          torsoLean = -0.42f * ext,
-          upperSpineBend = -0.16f * ext,
-          twistYaw = cos(p * PI_F) * 0.72f,
-          shoulderL = -0.58f,
-          elbowL = 0.90f,
-          shoulderR = 0.85f,
-          elbowR = 0.75f,
-          hipL = 0.16f,
-          kneeL = -0.22f,
-          hipR = 1.70f * ext,
-          kneeR = -0.10f,
-          footPitchR = -0.38f * ext,
-        )
+        val p = normP(0.38f)
+        val chamber = smoothstep((p / 0.26f).coerceIn(0f, 1f))
+        val strike = smootherstep(((p - 0.24f) / 0.38f).coerceIn(0f, 1f))
+        val recover = smoothstep(((p - 0.64f) / 0.36f).coerceIn(0f, 1f))
+        val ext = (strike * (1f - recover)).coerceIn(0f, 1f)
+        if (weapon == WeaponType.UNARMED || weapon == WeaponType.SHORT_BLADE) {
+          // Pivoting high roundhouse kick with supporting planted leg & counter-leaning torso
+          StickPose(
+            hipX = 0.05f * ext,
+            hipY = 0.88f,
+            pelvisTilt = 0.18f * ext,
+            torsoLean = -0.40f * ext + 0.12f * (1f - ext),
+            upperSpineBend = -0.14f * ext,
+            twistYaw = cos(p * PI_F) * 0.78f,
+            shoulderL = -0.52f,
+            elbowL = 1.05f,
+            shoulderR = 0.78f + 0.35f * chamber,
+            elbowR = 0.88f,
+            hipL = 0.14f,
+            kneeL = -0.20f,
+            hipR = 0.85f * chamber + 0.92f * ext,
+            kneeR = (-1.65f * chamber + 1.56f * ext).coerceIn(-1.75f, -0.08f),
+            footPitchR = -0.42f * ext,
+            clampFeetToGround = true,
+          )
+        } else {
+          // Weapon sweeping thrust / arc finisher
+          StickPose(
+            hipX = 0.14f * ext,
+            hipY = 0.79f,
+            torsoLean = -0.15f * chamber + 0.48f * ext,
+            upperSpineBend = 0.16f * ext,
+            twistYaw = -0.68f * chamber + 1.25f * ext,
+            shoulderL = 0.90f * chamber + 0.55f * ext,
+            elbowL = 0.45f,
+            shoulderR = 2.38f - 1.45f * ext,
+            elbowR = 0.10f + 0.45f * recover,
+            hipL = 0.68f,
+            kneeL = -0.68f,
+            hipR = -0.54f,
+            kneeR = -0.22f,
+            clampFeetToGround = true,
+          )
+        }
       }
 
       PlayerState.HEAVY_ATTACK -> {
-        val p = normP(0.44f)
-        val windUp = smoothstep((p / 0.34f).coerceIn(0f, 1f))
-        val cleave = smootherstep(((p - 0.34f) / 0.38f).coerceIn(0f, 1f))
-        val recover = smoothstep(((p - 0.72f) / 0.28f).coerceIn(0f, 1f))
+        val p = normP(0.45f)
+        val windUp = smoothstep((p / 0.30f).coerceIn(0f, 1f))
+        val cleave = smootherstep(((p - 0.28f) / 0.32f).coerceIn(0f, 1f))
+        val recover = smoothstep(((p - 0.62f) / 0.38f).coerceIn(0f, 1f))
         val swing =
           when {
-            p < 0.34f -> 0.45f + windUp * 2.08f
-            p < 0.72f -> 2.53f - cleave * 2.05f
-            else -> 0.48f - recover * 0.12f
+            p < 0.28f -> 0.45f + windUp * 2.15f
+            p < 0.62f -> 2.60f - cleave * 2.25f
+            else -> 0.35f - recover * 0.12f
           }
         val lean =
           when {
-            p < 0.34f -> -0.24f * windUp
-            p < 0.72f -> -0.24f + cleave * 0.72f
-            else -> 0.48f - recover * 0.36f
+            p < 0.28f -> -0.28f * windUp
+            p < 0.62f -> -0.28f + cleave * 0.82f
+            else -> 0.54f - recover * 0.42f
           }
-        StickPose(
-          hipX = if (p < 0.34f) -0.06f * windUp else 0.11f * (1f - recover * 0.5f),
-          hipY = 0.81f,
-          torsoLean = lean,
-          upperSpineBend = if (p < 0.34f) -0.15f else 0.22f * (1f - recover * 0.5f),
-          shoulderL = swing + 0.20f,
-          elbowL = 0.24f + recover * 0.55f,
-          shoulderR = swing,
-          elbowR = 0.18f + recover * 0.55f,
-          hipL = 0.60f,
-          kneeL = -0.62f,
-          hipR = -0.48f,
-          kneeR = -0.24f,
-          clampFeetToGround = true,
-        )
+        if (weapon == WeaponType.UNARMED) {
+          // Explosive spinning heavy side kick
+          StickPose(
+            hipX = if (p < 0.28f) -0.05f * windUp else 0.12f * (1f - recover * 0.5f),
+            hipY = 0.86f,
+            torsoLean = lean * 0.85f,
+            upperSpineBend = -0.10f,
+            twistYaw = 0.82f * sin(p * PI_F),
+            shoulderL = 0.95f * windUp - 0.55f * cleave,
+            elbowL = 0.90f,
+            shoulderR = -0.35f + 1.25f * cleave,
+            elbowR = 0.85f,
+            hipL = 0.22f,
+            kneeL = -0.28f,
+            hipR = 0.95f * windUp + 0.72f * cleave - 1.35f * recover,
+            kneeR = (-1.55f * windUp + 1.46f * cleave - 0.25f * recover).coerceIn(-1.7f, -0.06f),
+            footPitchR = -0.35f * cleave,
+            clampFeetToGround = true,
+          )
+        } else {
+          StickPose(
+            hipX = if (p < 0.28f) -0.07f * windUp else 0.13f * (1f - recover * 0.5f),
+            hipY = 0.80f,
+            torsoLean = lean,
+            upperSpineBend = if (p < 0.28f) -0.16f else 0.24f * (1f - recover * 0.5f),
+            twistYaw = -0.38f * windUp + 0.75f * cleave * (1f - recover * 0.7f),
+            shoulderL = swing + 0.22f,
+            elbowL = 0.22f + recover * 0.58f,
+            shoulderR = swing,
+            elbowR = 0.16f + recover * 0.58f,
+            hipL = 0.64f,
+            kneeL = -0.66f,
+            hipR = -0.50f,
+            kneeR = -0.24f,
+            clampFeetToGround = true,
+          )
+        }
       }
 
       PlayerState.ENERGY_SHOT -> {
@@ -1231,6 +1382,7 @@ object StickmanRig {
 
   fun poseForEnemy(e: Enemy): StickPose {
     val t = e.animTime
+    val p = if (e.stateDuration > 0.0001f) (1f - (e.stateTimer / e.stateDuration)).coerceIn(0f, 1f) else (t * 2f).coerceIn(0f, 1f)
     return when (e.aiState) {
       EnemyAIState.DEFEATED, EnemyAIState.KNOCKDOWN -> StickPose(
         hipY = 0.15f,
@@ -1245,6 +1397,23 @@ object StickmanRig {
         kneeR = -0.22f,
         clampFeetToGround = true,
       )
+      EnemyAIState.GET_UP -> {
+        val rise = smoothstep(p)
+        StickPose(
+          hipY = 0.24f + rise * 0.58f,
+          torsoLean = -0.95f * (1f - rise) + 0.25f * rise,
+          upperSpineBend = 0.24f * (1f - rise),
+          shoulderL = -0.45f + rise * 0.85f,
+          elbowL = 0.65f + rise * 0.45f,
+          shoulderR = -0.25f + rise * 0.65f,
+          elbowR = 0.55f + rise * 0.50f,
+          hipL = 1.25f - rise * 0.90f,
+          kneeL = -1.35f + rise * 0.95f,
+          hipR = 0.85f - rise * 1.05f,
+          kneeR = -1.20f + rise * 0.85f,
+          clampFeetToGround = true,
+        )
+      }
       EnemyAIState.STUNNED, EnemyAIState.BOSS_RECOVERY -> StickPose(
         hipY = 0.78f,
         torsoLean = -0.28f + sin(t * 16f) * 0.08f,
@@ -1284,63 +1453,95 @@ object StickmanRig {
         hipR = 0.65f,
         kneeR = -0.5f,
       )
-      EnemyAIState.BLOCK -> StickPose(
+      EnemyAIState.BLOCK, EnemyAIState.PARRY -> StickPose(
         hipY = 0.80f,
         torsoLean = -0.05f,
         upperSpineBend = 0.12f,
-        shoulderL = 1.1f,
-        elbowL = 1.45f,
-        shoulderR = 1.0f,
-        elbowR = 1.55f,
-        hipL = 0.35f,
-        kneeL = -0.45f,
-        hipR = -0.35f,
-        kneeR = -0.35f,
+        twistYaw = 0.26f,
+        shoulderL = 1.12f,
+        elbowL = 1.48f,
+        shoulderR = 1.02f,
+        elbowR = 1.56f,
+        hipL = 0.38f,
+        kneeL = -0.48f,
+        hipR = -0.36f,
+        kneeR = -0.36f,
         clampFeetToGround = true,
       )
-      EnemyAIState.ATTACK_WINDUP, EnemyAIState.BOSS_SLAM_WINDUP -> StickPose(
-        hipY = 0.85f,
-        torsoLean = -0.32f,
-        upperSpineBend = -0.14f,
-        shoulderL = -0.45f,
-        elbowL = 0.7f,
-        shoulderR = 2.45f,
-        elbowR = 0.25f,
-        hipL = 0.45f,
-        kneeL = -0.5f,
-        hipR = -0.4f,
-        kneeR = -0.3f,
-        clampFeetToGround = true,
-      )
-      EnemyAIState.ATTACK_ACTIVE -> StickPose(
-        hipY = 0.84f,
-        torsoLean = 0.42f,
-        upperSpineBend = 0.14f,
-        shoulderL = 0.2f,
-        elbowL = 1.0f,
-        shoulderR = 1.55f,
-        elbowR = 0.08f,
-        hipL = 0.58f,
-        kneeL = -0.55f,
-        hipR = -0.48f,
-        kneeR = -0.2f,
-        clampFeetToGround = true,
-      )
-      EnemyAIState.CHASE, EnemyAIState.PATROL, EnemyAIState.INVESTIGATE -> {
-        val speedNorm = if (e.aiState == EnemyAIState.CHASE) 0.78f else 0.36f
-        val freq = if (e.aiState == EnemyAIState.CHASE) 9.8f else 5.5f
+      EnemyAIState.ATTACK_WINDUP, EnemyAIState.BOSS_SLAM_WINDUP -> {
+        val wind = smoothstep(p)
+        StickPose(
+          hipX = -0.06f * wind,
+          hipY = 0.83f,
+          torsoLean = -0.34f * wind,
+          upperSpineBend = -0.14f * wind,
+          twistYaw = -0.42f * wind,
+          shoulderL = -0.45f,
+          elbowL = 0.78f,
+          shoulderR = 0.65f + 1.85f * wind,
+          elbowR = 0.80f - 0.50f * wind,
+          hipL = 0.45f,
+          kneeL = -0.52f,
+          hipR = -0.42f,
+          kneeR = -0.32f,
+          clampFeetToGround = true,
+        )
+      }
+      EnemyAIState.ATTACK_ACTIVE -> {
+        val snap = smoothstep(p)
+        StickPose(
+          hipX = 0.10f * snap,
+          hipY = 0.82f,
+          torsoLean = 0.18f + 0.30f * snap,
+          upperSpineBend = 0.14f,
+          twistYaw = 0.56f * snap,
+          shoulderL = 0.18f - 0.35f * snap,
+          elbowL = 1.05f,
+          shoulderR = 2.10f - 0.58f * snap,
+          elbowR = (0.36f - 0.30f * snap).coerceAtLeast(0.06f),
+          hipL = 0.60f,
+          kneeL = -0.58f,
+          hipR = -0.48f,
+          kneeR = -0.22f,
+          clampFeetToGround = true,
+        )
+      }
+      EnemyAIState.ATTACK_RECOVERY -> {
+        val rec = smoothstep(p)
+        StickPose(
+          hipX = 0.08f * (1f - rec),
+          hipY = 0.82f,
+          torsoLean = 0.38f * (1f - rec * 0.75f),
+          upperSpineBend = 0.12f * (1f - rec * 0.7f),
+          twistYaw = 0.32f * (1f - rec),
+          shoulderL = 0.30f,
+          elbowL = 1.15f,
+          shoulderR = 1.35f - rec * 1.10f,
+          elbowR = 0.16f + rec * 0.92f,
+          hipL = 0.48f - rec * 0.20f,
+          kneeL = -0.48f,
+          hipR = -0.42f + rec * 0.18f,
+          kneeR = -0.26f,
+          clampFeetToGround = true,
+        )
+      }
+      EnemyAIState.CHASE, EnemyAIState.APPROACH, EnemyAIState.PATROL, EnemyAIState.INVESTIGATE, EnemyAIState.STRAFE, EnemyAIState.FLANK, EnemyAIState.RETREAT -> {
+        val speedAbs = abs(e.vx)
+        val isCombatFootwork = e.aiState in setOf(EnemyAIState.STRAFE, EnemyAIState.FLANK, EnemyAIState.RETREAT)
+        val speedNorm = (speedAbs / 5.0f).coerceIn(0.22f, 1.0f)
+        val freq = if (e.aiState == EnemyAIState.CHASE || e.aiState == EnemyAIState.FLANK) 9.8f else if (isCombatFootwork) 7.4f else 5.5f
         val phase = t * freq
-        val s = sin(phase)
-        val c = cos(phase)
+        val s = sin(phase) * speedNorm
+        val c = cos(phase) * speedNorm
         StickPose(
           hipY = 0.835f + absSin(phase) * (0.03f * speedNorm),
-          torsoLean = if (e.aiState == EnemyAIState.CHASE) 0.24f else 0.08f,
+          torsoLean = if (e.aiState == EnemyAIState.RETREAT) -0.06f else if (e.aiState == EnemyAIState.CHASE) 0.24f else 0.10f,
           upperSpineBend = 0.08f,
           twistYaw = s * 0.16f,
-          shoulderL = -s * 0.65f,
-          elbowL = 0.92f + c * 0.18f,
-          shoulderR = s * 0.65f,
-          elbowR = 0.92f - c * 0.18f,
+          shoulderL = if (isCombatFootwork) 0.75f + s * 0.22f else -s * 0.65f,
+          elbowL = if (isCombatFootwork) 1.25f else 0.92f + c * 0.18f,
+          shoulderR = if (isCombatFootwork) 0.55f - s * 0.22f else s * 0.65f,
+          elbowR = if (isCombatFootwork) 1.28f else 0.92f - c * 0.18f,
           hipL = s * 0.65f + 0.05f,
           kneeL = -0.28f - maxOf(0f, -c) * 0.75f,
           hipR = -s * 0.65f + 0.05f,
@@ -1716,4 +1917,200 @@ object StickmanRig {
       }
     }
   }
+
+  /**
+   * Computes exact world-space joint anchors & anatomically aligned hurtbox regions
+   * using the identical Forward/Inverse Kinematics math as drawStickman().
+   * Keeps combat hitboxes, weapon sweeps, and hurtboxes 100% synchronized with visuals.
+   */
+  fun computeWorldSkeletonAnchors(
+    worldX: Float,
+    worldY: Float,
+    facingRight: Boolean,
+    pose: StickPose,
+    scale: Float = 1f,
+    weapon: WeaponType = WeaponType.UNARMED,
+  ): WorldSkeletonAnchors {
+    val dir = if (facingRight) 1f else -1f
+    val rot = pose.bodyRot * dir
+    val depthYaw = pose.twistYaw.coerceIn(-1f, 1f)
+    val shoulderSpan = 0.075f * (1f - abs(depthYaw) * 0.62f)
+    val hipSocketSpan = 0.036f * (1f - abs(depthYaw) * 0.55f)
+
+    val midSpineX = pose.hipX + sin(pose.torsoLean) * TORSO_LOWER_LEN
+    val midSpineY = pose.hipY + cos(pose.torsoLean) * TORSO_LOWER_LEN
+    val upperAngle = pose.torsoLean + pose.upperSpineBend
+    val chestX = midSpineX + sin(upperAngle) * TORSO_UPPER_LEN
+    val chestY = midSpineY + cos(upperAngle) * TORSO_UPPER_LEN
+
+    val neckAngle = upperAngle * 0.76f + pose.headTilt * 0.6f
+    val neckX = chestX + sin(neckAngle) * NECK_LEN
+    val neckY = chestY + cos(neckAngle) * NECK_LEN
+    val headAngle = upperAngle * 0.68f + pose.headTilt
+    val headX = neckX + sin(headAngle) * HEAD_OFFSET
+    val headY = neckY + cos(headAngle) * HEAD_OFFSET
+
+    val chestPerpX = cos(upperAngle)
+    val chestPerpY = -sin(upperAngle)
+    val shoulderSocketLX = chestX - chestPerpX * shoulderSpan - sin(depthYaw * 0.5f) * 0.02f
+    val shoulderSocketLY = chestY - chestPerpY * shoulderSpan
+    val shoulderSocketRX = chestX + chestPerpX * shoulderSpan + sin(depthYaw * 0.5f) * 0.02f
+    val shoulderSocketRY = chestY + chestPerpY * shoulderSpan
+
+    val hipSocketLX = pose.hipX - cos(pose.pelvisTilt) * hipSocketSpan
+    val hipSocketLY = pose.hipY + sin(pose.pelvisTilt) * hipSocketSpan
+    val hipSocketRX = pose.hipX + cos(pose.pelvisTilt) * hipSocketSpan
+    val hipSocketRY = pose.hipY - sin(pose.pelvisTilt) * hipSocketSpan
+
+    val thighAngleL = pose.hipL + pose.pelvisTilt * 0.25f
+    var kneeLX = hipSocketLX + sin(thighAngleL) * THIGH_LEN
+    var kneeLY = hipSocketLY - cos(thighAngleL) * THIGH_LEN
+    val shinAngleL = thighAngleL + pose.kneeL
+    var ankleLX = kneeLX + sin(shinAngleL) * SHIN_LEN
+    var ankleLY = kneeLY - cos(shinAngleL) * SHIN_LEN
+
+    val thighAngleR = pose.hipR - pose.pelvisTilt * 0.25f
+    var kneeRX = hipSocketRX + sin(thighAngleR) * THIGH_LEN
+    var kneeRY = hipSocketRY - cos(thighAngleR) * THIGH_LEN
+    val shinAngleR = thighAngleR + pose.kneeR
+    var ankleRX = kneeRX + sin(shinAngleR) * SHIN_LEN
+    var ankleRY = kneeRY - cos(shinAngleR) * SHIN_LEN
+
+    var verticalGroundShift = 0f
+    val isUpright = abs(StickPose.wrapAngle(rot)) < 0.22f
+    if (pose.clampFeetToGround && isUpright) {
+      val lowestAnkleY = minOf(ankleLY, ankleRY)
+      if (pose.hipY >= 0.50f) {
+        if (lowestAnkleY < FOOT_SOLE_CLEARANCE) {
+          verticalGroundShift = (FOOT_SOLE_CLEARANCE - lowestAnkleY).coerceAtMost(0.10f)
+        } else if (lowestAnkleY > FOOT_SOLE_CLEARANCE + 0.025f) {
+          verticalGroundShift = -(lowestAnkleY - FOOT_SOLE_CLEARANCE).coerceAtMost(0.08f)
+        }
+      }
+      if (ankleLY + verticalGroundShift < FOOT_SOLE_CLEARANCE) {
+        val solved = solveTwoBoneIK(hipSocketLX, hipSocketLY, ankleLX, FOOT_SOLE_CLEARANCE - verticalGroundShift, THIGH_LEN, SHIN_LEN, bendDir = 1f)
+        ankleLX = solved.second.first
+        ankleLY = solved.second.second
+      }
+      if (ankleRY + verticalGroundShift < FOOT_SOLE_CLEARANCE) {
+        val solved = solveTwoBoneIK(hipSocketRX, hipSocketRY, ankleRX, FOOT_SOLE_CLEARANCE - verticalGroundShift, THIGH_LEN, SHIN_LEN, bendDir = 1f)
+        ankleRX = solved.second.first
+        ankleRY = solved.second.second
+      }
+    }
+
+    val armBaseAngle = upperAngle * 0.72f
+    val upperArmAngL = armBaseAngle + pose.shoulderL
+    val elbowLX = shoulderSocketLX + sin(upperArmAngL) * UPPER_ARM_LEN
+    val elbowLY = shoulderSocketLY - cos(upperArmAngL) * UPPER_ARM_LEN
+    val forearmAngL = upperArmAngL + pose.elbowL
+    val handLX = elbowLX + sin(forearmAngL) * LOWER_ARM_LEN
+    val handLY = elbowLY - cos(forearmAngL) * LOWER_ARM_LEN
+
+    val upperArmAngR = armBaseAngle + pose.shoulderR
+    val elbowRX = shoulderSocketRX + sin(upperArmAngR) * UPPER_ARM_LEN
+    val elbowRY = shoulderSocketRY - cos(upperArmAngR) * UPPER_ARM_LEN
+    val forearmAngR = upperArmAngR + pose.elbowR
+    val handRX = elbowRX + sin(forearmAngR) * LOWER_ARM_LEN
+    val handRY = elbowRY - cos(forearmAngR) * LOWER_ARM_LEN
+
+    val comPivotY = pose.hipY + 0.22f * abs(sin(rot * 0.5f))
+    val cosRot = cos(rot)
+    val sinRot = sin(rot)
+    fun toWorld(lx: Float, ly: Float): Pair<Float, Float> {
+      val ay = ly + verticalGroundShift
+      val dx = lx - pose.hipX
+      val dy = ay - comPivotY
+      val rx = dx * cosRot + dy * sinRot + pose.hipX
+      val ry = -dx * sinRot + dy * cosRot + comPivotY
+      return (worldX + rx * dir * scale) to (worldY + ry * scale)
+    }
+
+    val hipW = toWorld(pose.hipX, pose.hipY)
+    val chestW = toWorld(chestX, chestY)
+    val headW = toWorld(headX, headY)
+    val elbowLW = toWorld(elbowLX, elbowLY)
+    val handLW = toWorld(handLX, handLY)
+    val elbowRW = toWorld(elbowRX, elbowRY)
+    val handRW = toWorld(handRX, handRY)
+    val footLW = toWorld(ankleLX, ankleLY)
+    val footRW = toWorld(ankleRX, ankleRY)
+
+    // Weapon segment in world coordinates
+    val wLenMeters =
+      when (weapon) {
+        WeaponType.SHORT_BLADE -> 0.58f * scale
+        WeaponType.LONG_STAFF -> 1.48f * scale
+        WeaponType.COMBAT_SWORD -> 1.02f * scale
+        WeaponType.ENERGY_WEAPON -> 0.96f * scale
+        WeaponType.UNARMED -> 0.22f * scale
+      }
+    val wxAxis: Float
+    val wyAxis: Float
+    if (weapon == WeaponType.LONG_STAFF) {
+      wxAxis = handRW.first - handLW.first
+      wyAxis = handRW.second - handLW.second
+    } else {
+      wxAxis = handRW.first - elbowRW.first
+      wyAxis = handRW.second - elbowRW.second
+    }
+    val wNorm = hypot(wxAxis, wyAxis).coerceAtLeast(0.001f)
+    val uwx = wxAxis / wNorm
+    val uwy = wyAxis / wNorm
+    val weaponBaseX: Float
+    val weaponBaseY: Float
+    val weaponTipX: Float
+    val weaponTipY: Float
+    if (weapon == WeaponType.LONG_STAFF) {
+      weaponBaseX = handRW.first - uwx * wLenMeters * 0.48f
+      weaponBaseY = handRW.second - uwy * wLenMeters * 0.48f
+      weaponTipX = handRW.first + uwx * wLenMeters * 0.60f
+      weaponTipY = handRW.second + uwy * wLenMeters * 0.60f
+    } else {
+      weaponBaseX = handRW.first
+      weaponBaseY = handRW.second
+      weaponTipX = handRW.first + uwx * wLenMeters
+      weaponTipY = handRW.second + uwy * wLenMeters
+    }
+
+    val headR = 0.19f * scale
+    val headBox = WorldRectBox(headW.first - headR, headW.second - headR, headW.first + headR, headW.second + headR, "head")
+    val torsoMinX = minOf(hipW.first, chestW.first) - 0.24f * scale
+    val torsoMaxX = maxOf(hipW.first, chestW.first) + 0.24f * scale
+    val torsoMinY = minOf(hipW.second, chestW.second) - 0.08f * scale
+    val torsoMaxY = maxOf(hipW.second, chestW.second) + 0.14f * scale
+    val torsoBox = WorldRectBox(torsoMinX, torsoMinY, torsoMaxX, torsoMaxY, "torso")
+    val legsMinX = minOf(hipW.first, footLW.first, footRW.first) - 0.16f * scale
+    val legsMaxX = maxOf(hipW.first, footLW.first, footRW.first) + 0.16f * scale
+    val legsMinY = minOf(footLW.second, footRW.second, worldY)
+    val legsMaxY = maxOf(hipW.second, legsMinY + 0.35f * scale)
+    val legsBox = WorldRectBox(legsMinX, legsMinY, legsMaxX, legsMaxY, "legs")
+
+    return WorldSkeletonAnchors(
+      hipX = hipW.first,
+      hipY = hipW.second,
+      chestX = chestW.first,
+      chestY = chestW.second,
+      headX = headW.first,
+      headY = headW.second,
+      elbowLX = elbowLW.first,
+      elbowLY = elbowLW.second,
+      handLX = handLW.first,
+      handLY = handLW.second,
+      elbowRX = elbowRW.first,
+      elbowRY = elbowRW.second,
+      handRX = handRW.first,
+      handRY = handRW.second,
+      footLX = footLW.first,
+      footLY = footLW.second,
+      footRX = footRW.first,
+      footRY = footRW.second,
+      weaponBaseX = weaponBaseX,
+      weaponBaseY = weaponBaseY,
+      weaponTipX = weaponTipX,
+      weaponTipY = weaponTipY,
+      hurtboxes = listOf(headBox, torsoBox, legsBox),
+    )
+  }
 }
+

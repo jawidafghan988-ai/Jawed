@@ -190,14 +190,19 @@ enum class EnemyType(
   val accentHex: Long,
   val isBoss: Boolean = false,
   val isRanged: Boolean = false,
+  val mass: Float = 75f,
+  val maxPoise: Float = 32f,
+  val knockbackResist: Float = 0f,
+  val colliderHalfWidth: Float = 0.30f,
+  val colliderHeight: Float = 1.72f,
 ) {
-  BASIC_FIGHTER("Sector Enforcer", 55f, 3.3f, 12f, 1.45f, 1.0f, 0xFFF43F5E),
-  FAST_ATTACKER("Recon Striker", 44f, 4.9f, 10f, 1.35f, 0.94f, 0xFFFB923C),
-  DEFENSIVE_FIGHTER("Riot Warden", 82f, 2.5f, 15f, 1.6f, 1.06f, 0xFF38BDF8),
-  RANGED_TROOPER("Aegis Marksman", 46f, 2.7f, 11f, 8.8f, 0.96f, 0xFFA855F7, isRanged = true),
-  HEAVY_BRUISER("Foundry Juggernaut", 115f, 2.0f, 20f, 1.85f, 1.18f, 0xFFF59E0B),
-  ELITE_OPERATIVE("Shadow Hunter", 95f, 4.6f, 16f, 1.7f, 1.04f, 0xFF22D3EE),
-  BOSS_ENFORCER("VANGUARD-01 // THE ENFORCER", 250f, 3.8f, 22f, 2.05f, 1.30f, 0xFFE11D48, isBoss = true),
+  BASIC_FIGHTER("Sector Enforcer", 55f, 3.3f, 12f, 1.45f, 1.0f, 0xFFF43F5E, mass = 74f, maxPoise = 28f),
+  FAST_ATTACKER("Recon Striker", 44f, 4.9f, 10f, 1.35f, 0.94f, 0xFFFB923C, mass = 62f, maxPoise = 20f, colliderHalfWidth = 0.27f, colliderHeight = 1.62f),
+  DEFENSIVE_FIGHTER("Riot Warden", 82f, 2.5f, 15f, 1.6f, 1.06f, 0xFF38BDF8, mass = 88f, maxPoise = 52f, knockbackResist = 0.22f, colliderHalfWidth = 0.33f, colliderHeight = 1.80f),
+  RANGED_TROOPER("Aegis Marksman", 46f, 2.7f, 11f, 8.8f, 0.96f, 0xFFA855F7, isRanged = true, mass = 66f, maxPoise = 22f, colliderHalfWidth = 0.28f, colliderHeight = 1.66f),
+  HEAVY_BRUISER("Foundry Juggernaut", 115f, 2.0f, 20f, 1.85f, 1.18f, 0xFFF59E0B, mass = 135f, maxPoise = 85f, knockbackResist = 0.45f, colliderHalfWidth = 0.38f, colliderHeight = 1.98f),
+  ELITE_OPERATIVE("Shadow Hunter", 95f, 4.6f, 16f, 1.7f, 1.04f, 0xFF22D3EE, mass = 72f, maxPoise = 42f, knockbackResist = 0.12f, colliderHalfWidth = 0.30f, colliderHeight = 1.76f),
+  BOSS_ENFORCER("VANGUARD-01 // THE ENFORCER", 250f, 3.8f, 22f, 2.05f, 1.30f, 0xFFE11D48, isBoss = true, mass = 175f, maxPoise = 120f, knockbackResist = 0.55f, colliderHalfWidth = 0.42f, colliderHeight = 2.18f),
 }
 
 enum class EnemyAIState {
@@ -206,13 +211,20 @@ enum class EnemyAIState {
   SUSPICIOUS,
   INVESTIGATE,
   ALERT,
+  APPROACH,
   CHASE,
+  STRAFE,
+  FLANK,
   ATTACK_WINDUP,
   ATTACK_ACTIVE,
+  ATTACK_RECOVERY,
   BLOCK,
+  PARRY,
   DODGE,
+  RETREAT,
   STUNNED,
   KNOCKDOWN,
+  GET_UP,
   SEARCH,
   BOSS_SLAM_WINDUP,
   BOSS_RECOVERY,
@@ -240,7 +252,32 @@ data class Enemy(
   var suspicionTimer: Float = 0f,
   var bossPhase: Int = 1,
   var lastKnownPlayerX: Float = x,
-)
+  var prevX: Float = x,
+  var prevY: Float = y,
+  val mass: Float = type.mass,
+  val maxPoise: Float = type.maxPoise,
+  var poise: Float = type.maxPoise,
+  var poiseRegenDelay: Float = 0f,
+  var guardStability: Float = 100f,
+  val knockbackResist: Float = type.knockbackResist,
+  val colliderHalfWidth: Float = type.colliderHalfWidth,
+  val colliderHeight: Float = type.colliderHeight,
+  var hitStopTimer: Float = 0f,
+  var dodgeCooldown: Float = 0f,
+  var flankSide: Int = 1,
+  var wallContactDir: Int = 0,
+  var activeAttackId: Int = 0,
+  var lastHitByAttackId: Int = -1,
+  var lastHitIntervalCount: Int = 0,
+  var activeAttackIsHeavy: Boolean = false,
+  var lastHitImpulseDir: Float = 1f,
+  var stateDuration: Float = 0f,
+  var hasAttackerToken: Boolean = false,
+  var bossComboStage: Int = 0,
+) {
+  fun interpX(alpha: Float): Float = prevX + (x - prevX) * alpha
+  fun interpY(alpha: Float): Float = prevY + (y - prevY) * alpha
+}
 
 data class Projectile(
   var x: Float,
@@ -321,6 +358,7 @@ data class GameSettings(
   val hapticFeedback: Boolean = true,
   val subtitlesEnabled: Boolean = true,
   val combatAssist: Boolean = false,
+  val debugPhysicsOverlay: Boolean = false,
 )
 
 data class PlayerUpgrades(
@@ -408,3 +446,33 @@ data class HudSnapshot(
   val hasNextChapter: Boolean = true,
   val hapticPulseId: Int = 0,
 )
+
+data class DebugBox(
+  val minX: Float,
+  val minY: Float,
+  val maxX: Float,
+  val maxY: Float,
+  val colorHex: Long,
+  val label: String = "",
+)
+
+data class DebugSegment(
+  val x1: Float,
+  val y1: Float,
+  val x2: Float,
+  val y2: Float,
+  val colorHex: Long,
+  val thicknessMeters: Float = 0.08f,
+)
+
+data class PhysicsDebugSnapshot(
+  val playerCollider: DebugBox,
+  val enemyColliders: List<DebugBox> = emptyList(),
+  val activeHitboxes: List<DebugBox> = emptyList(),
+  val activeSegments: List<DebugSegment> = emptyList(),
+  val hurtboxes: List<DebugBox> = emptyList(),
+  val projectileBoxes: List<DebugBox> = emptyList(),
+  val velocitySegments: List<DebugSegment> = emptyList(),
+  val statusLines: List<String> = emptyList(),
+)
+

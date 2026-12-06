@@ -7,14 +7,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import com.example.game.combat.AttackPhase
+import com.example.game.combat.CombatSystem
 import com.example.game.engine.GameEngine
 import com.example.game.model.CollectibleKind
+import com.example.game.model.DebugBox
 import com.example.game.model.EnemyAIState
 import com.example.game.model.ObstacleKind
+import com.example.game.model.PhysicsDebugSnapshot
 import com.example.game.model.PlatformKind
 import com.example.game.model.PlayerState
 import com.example.game.model.PropKind
@@ -274,10 +279,13 @@ object WorldRenderer {
       }
 
       // 8. Dynamic Ground Shadows (Medium & High)
+      val interpAlpha = engine.renderAlpha
+      val drawPx = engine.renderPx
+      val drawPy = engine.renderPy
       val showShadows = engine.saveData.settings.graphicsQuality.shadowsEnabled
       val simDt = if (engine.isPaused || engine.hitStopTimer > 0f) 0f else dt.coerceIn(0f, 0.033f)
       if (showShadows && engine.grounded) {
-        val sp = project(engine.px, engine.py, 0f)
+        val sp = project(drawPx, drawPy, 0f)
         val sw = (ppm * 0.62f).coerceIn(24f, 64f)
         drawOval(Color(0x66000000), topLeft = Offset(sp.x - sw * 0.5f, sp.y - 4f), size = Size(sw, 9f))
       }
@@ -286,14 +294,16 @@ object WorldRenderer {
       for (e in engine.enemies) {
         val enemyAlpha = if (e.aiState == EnemyAIState.DEFEATED) (e.stateTimer.coerceIn(0f, 1f)) else 1f
         if (enemyAlpha <= 0.02f) continue
-        val esp = project(e.x, e.y, 0f)
+        val ex = e.interpX(interpAlpha)
+        val ey = e.interpY(interpAlpha)
+        val esp = project(ex, ey, 0f)
         if (esp.x < -160f || esp.x > w + 160f) continue
         if (showShadows && e.aiState != EnemyAIState.DEFEATED) {
           val sw = (ppm * 0.58f * e.type.scale).coerceIn(22f, 70f)
           drawOval(Color(0x55000000), topLeft = Offset(esp.x - sw * 0.5f, esp.y - 4f), size = Size(sw, 8f))
         }
         if (e.aiState == EnemyAIState.BOSS_SLAM_WINDUP) {
-          val ringCenter = project(e.x, e.y + 0.1f, 0f)
+          val ringCenter = project(ex, ey + 0.1f, 0f)
           val r = (1f - (e.stateTimer / 0.72f).coerceIn(0f, 1f)) * 4.5f * ppm
           drawCircle(Color(0x88F43F5E), radius = r.coerceAtLeast(8f), center = ringCenter, style = Stroke(width = 4f))
         }
@@ -303,13 +313,14 @@ object WorldRenderer {
             e.hitFlashTimer > 0f -> Color.White
             e.aiState == EnemyAIState.ATTACK_WINDUP || e.aiState == EnemyAIState.BOSS_SLAM_WINDUP -> Color(0xFFFACC15)
             e.aiState == EnemyAIState.STUNNED || e.aiState == EnemyAIState.BOSS_RECOVERY -> Color(0xFF22D3EE)
+            e.aiState == EnemyAIState.PARRY -> Color(0xFF38BDF8)
             else -> Color(e.type.accentHex)
           }
         val pose = StickmanRig.blendedPoseForEnemy(e, simDt)
         StickmanRig.drawStickman(
           scope = this,
-          worldX = e.x,
-          worldY = e.y,
+          worldX = ex,
+          worldY = ey,
           facingRight = e.facingRight,
           pose = pose,
           scale = e.type.scale,
@@ -325,14 +336,14 @@ object WorldRenderer {
 
         // Awareness / Combat Status Badges
         if (e.aiState == EnemyAIState.SUSPICIOUS || e.aiState == EnemyAIState.INVESTIGATE || e.aiState == EnemyAIState.SEARCH) {
-          val ap = project(e.x, e.y + 2.15f * e.type.scale, 0f)
+          val ap = project(ex, ey + 2.15f * e.type.scale, 0f)
           textPaint.color = Color(0xFFFACC15).toArgb()
           textPaint.alpha = 240
           textPaint.textSize = (ppm * 0.34f).coerceIn(22f, 40f)
           val sym = if (e.aiState == EnemyAIState.INVESTIGATE) "!?" else "?"
           drawContext.canvas.nativeCanvas.drawText(sym, ap.x, ap.y, textPaint)
         } else if (!e.type.isBoss && e.aiState != EnemyAIState.DEFEATED && e.hp < e.type.maxHp) {
-          val barPos = project(e.x, e.y + 2.02f * e.type.scale, 0f)
+          val barPos = project(ex, ey + 2.02f * e.type.scale, 0f)
           val bw = (0.56f * ppm).coerceAtLeast(36f)
           val bh = (0.055f * ppm).coerceAtLeast(4f)
           drawRect(Color(0xAA000000), Offset(barPos.x - bw * 0.5f, barPos.y), Size(bw, bh))
@@ -399,12 +410,14 @@ object WorldRenderer {
           impactIntensity = engine.landingImpactIntensity,
           wallContactDir = engine.wallContactDir,
         )
-      val shadowAlpha = if (engine.invulnTimer > 0f && ((timeSec * 20f).toInt() % 2 == 0) && !engine.isDead) 0.55f else 1f
+      val stateElapsed = (engine.stateDuration - engine.stateTimer).coerceAtLeast(0f)
+      val dodgeIFrame = CombatSystem.isDodgeIFrameActive(engine.playerState, stateElapsed)
+      val shadowAlpha = if ((engine.invulnTimer > 0f || dodgeIFrame) && ((timeSec * 20f).toInt() % 2 == 0) && !engine.isDead) 0.55f else 1f
       val isAttack = engine.playerState in setOf(PlayerState.ATTACK_1, PlayerState.ATTACK_2, PlayerState.ATTACK_3, PlayerState.HEAVY_ATTACK, PlayerState.AIR_KICK, PlayerState.SLIDE_ATTACK)
 
       // Parry Shockwave Ring
       if (engine.playerState == PlayerState.PARRY) {
-        val center = project(engine.px, engine.py + 1.05f, 0f)
+        val center = project(drawPx, drawPy + 1.05f, 0f)
         val pProgress = if (engine.stateDuration > 0.0001f) engine.stateProgress else (engine.animTime / 0.22f).coerceIn(0f, 1f)
         drawCircle(
           Color(0xFF22D3EE).copy(alpha = (1f - pProgress) * 0.75f),
@@ -416,8 +429,8 @@ object WorldRenderer {
 
       StickmanRig.drawStickman(
         scope = this,
-        worldX = engine.px,
-        worldY = engine.py,
+        worldX = drawPx,
+        worldY = drawPy,
         facingRight = engine.facingRight,
         pose = shadowPose,
         scale = 1f,
@@ -433,14 +446,14 @@ object WorldRenderer {
         timeSec = timeSec,
       )
 
-      // Weapon Slash Arc Trail VFX synced to normalized attack progress
+      // Weapon Slash Arc Trail VFX synced to active AttackPhase
       val atkProg = if (engine.stateDuration > 0.0001f) engine.stateProgress else (engine.animTime / 0.28f).coerceIn(0f, 1f)
-      if (isAttack && atkProg in 0.16f..0.78f) {
+      if (isAttack && (engine.currentAttackPhase == AttackPhase.ACTIVE || atkProg in 0.20f..0.76f)) {
         val dir = if (engine.facingRight) 1f else -1f
-        val p0 = project(engine.px + dir * 0.25f, engine.py + 1.55f, 0f)
-        val p1 = project(engine.px + dir * (equipped.reachMeters * 0.85f), engine.py + 1.05f, 0f)
-        val p2 = project(engine.px + dir * 0.35f, engine.py + 0.52f, 0f)
-        val slashAlpha = (1f - ((atkProg - 0.16f) / 0.62f)).coerceIn(0.15f, 0.85f)
+        val p0 = project(drawPx + dir * 0.25f, drawPy + 1.55f, 0f)
+        val p1 = project(drawPx + dir * (equipped.reachMeters * 0.85f), drawPy + 1.05f, 0f)
+        val p2 = project(drawPx + dir * 0.35f, drawPy + 0.52f, 0f)
+        val slashAlpha = (1f - ((atkProg - 0.16f) / 0.62f)).coerceIn(0.18f, 0.88f)
         slashPath.reset()
         slashPath.moveTo(p0.x, p0.y)
         slashPath.quadraticTo(p1.x, p1.y, p2.x, p2.y)
@@ -471,6 +484,67 @@ object WorldRenderer {
         textPaint.alpha = a
         textPaint.textSize = (ppm * 0.28f).coerceIn(20f, 36f)
         drawContext.canvas.nativeCanvas.drawText(c.text, p.x, p.y, textPaint)
+      }
+
+      // 15. Optional Internal Physics & Combat Debug Overlay (disabled by default)
+      if (engine.saveData.settings.debugPhysicsOverlay) {
+        drawPhysicsDebugOverlay(engine.buildPhysicsDebugSnapshot(), ::project, ppm, w, h)
+      }
+    }
+  }
+
+  private fun DrawScope.drawDebugAabb(box: DebugBox, project: (Float, Float, Float) -> Offset, strokeW: Float, fillAlpha: Float = 0.08f) {
+    val tl = project(box.minX, box.maxY, 0f)
+    val br = project(box.maxX, box.minY, 0f)
+    val rw = (br.x - tl.x).coerceAtLeast(2f)
+    val rh = (br.y - tl.y).coerceAtLeast(2f)
+    val col = Color(box.colorHex)
+    drawRect(col.copy(alpha = fillAlpha), topLeft = tl, size = Size(rw, rh))
+    drawRect(col.copy(alpha = 0.9f), topLeft = tl, size = Size(rw, rh), style = Stroke(width = strokeW))
+    if (box.label.isNotEmpty()) {
+      textPaint.color = col.toArgb()
+      textPaint.alpha = 230
+      textPaint.textSize = 16f
+      drawContext.canvas.nativeCanvas.drawText(box.label, (tl.x + br.x) * 0.5f, tl.y - 5f, textPaint)
+    }
+  }
+
+  private fun DrawScope.drawPhysicsDebugOverlay(
+    snap: PhysicsDebugSnapshot,
+    project: (Float, Float, Float) -> Offset,
+    ppm: Float,
+    screenW: Float,
+    screenH: Float,
+  ) {
+    snap.hurtboxes.forEach { drawDebugAabb(it, project, strokeW = 1.5f, fillAlpha = 0.06f) }
+    snap.enemyColliders.forEach { drawDebugAabb(it, project, strokeW = 2.2f, fillAlpha = 0.05f) }
+    drawDebugAabb(snap.playerCollider, project, strokeW = 2.6f, fillAlpha = 0.07f)
+    snap.activeHitboxes.forEach { drawDebugAabb(it, project, strokeW = 2.8f, fillAlpha = 0.14f) }
+    snap.projectileBoxes.forEach { drawDebugAabb(it, project, strokeW = 2.0f, fillAlpha = 0.15f) }
+
+    snap.activeSegments.forEach { seg ->
+      val p1 = project(seg.x1, seg.y1, 0f)
+      val p2 = project(seg.x2, seg.y2, 0f)
+      drawLine(Color(seg.colorHex).copy(alpha = 0.72f), p1, p2, strokeWidth = (seg.thicknessMeters * ppm).coerceAtLeast(6f), cap = StrokeCap.Round)
+    }
+    snap.velocitySegments.forEach { seg ->
+      val p1 = project(seg.x1, seg.y1, 0f)
+      val p2 = project(seg.x2, seg.y2, 0f)
+      drawLine(Color(seg.colorHex).copy(alpha = 0.92f), p1, p2, strokeWidth = 3f, cap = StrokeCap.Round)
+    }
+
+    if (snap.statusLines.isNotEmpty()) {
+      val boxW = 390f.coerceAtMost(screenW * 0.5f)
+      val boxH = 22f * snap.statusLines.size + 14f
+      val bx = (screenW - boxW) * 0.5f
+      val by = (screenH - boxH - 12f).coerceAtLeast(12f)
+      drawRect(Color(0xBB020617), topLeft = Offset(bx, by), size = Size(boxW, boxH))
+      drawRect(Color(0xFF22D3EE), topLeft = Offset(bx, by), size = Size(boxW, boxH), style = Stroke(width = 1.5f))
+      textPaint.color = Color(0xFFBAE6FD).toArgb()
+      textPaint.alpha = 245
+      textPaint.textSize = 18f
+      snap.statusLines.forEachIndexed { idx, line ->
+        drawContext.canvas.nativeCanvas.drawText(line, screenW * 0.5f, by + 22f + idx * 21f, textPaint)
       }
     }
   }

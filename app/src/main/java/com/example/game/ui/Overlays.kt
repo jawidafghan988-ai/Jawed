@@ -480,6 +480,7 @@ fun SettingsModal(
         TacticalToggleRow("Reduced Shake", settings.reducedScreenShake) { c -> onUpdate { it.copy(reducedScreenShake = c) } }
         TacticalToggleRow("Haptics", settings.hapticFeedback) { c -> onUpdate { it.copy(hapticFeedback = c) } }
         TacticalToggleRow("Subtitles", settings.subtitlesEnabled) { c -> onUpdate { it.copy(subtitlesEnabled = c) } }
+        TacticalToggleRow("Physics Debug", settings.debugPhysicsOverlay, tag = "toggle_physics_debug") { c -> onUpdate { it.copy(debugPhysicsOverlay = c) } }
       }
 
       // Column 2: Audio & Touch Controls
@@ -509,11 +510,12 @@ fun SettingsModal(
 private fun TacticalToggleRow(
   label: String,
   checked: Boolean,
+  tag: String? = null,
   onCheckedChange: (Boolean) -> Unit,
 ) {
   Row(
     modifier =
-      Modifier
+      (if (tag != null) Modifier.testTag(tag) else Modifier)
         .fillMaxWidth()
         .height(32.dp)
         .clip(RoundedCornerShape(8.dp))

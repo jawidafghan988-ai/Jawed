@@ -79,6 +79,7 @@ class SaveManager(context: Context) {
             hapticFeedback = prefs.getBoolean("haptic_feedback", true),
             subtitlesEnabled = prefs.getBoolean("subtitles_enabled", true),
             combatAssist = prefs.getBoolean("combat_assist", false),
+            debugPhysicsOverlay = prefs.getBoolean("debug_physics_overlay", false),
           ),
       )
     } catch (_: Exception) {
@@ -123,6 +124,7 @@ class SaveManager(context: Context) {
       .putBoolean("haptic_feedback", data.settings.hapticFeedback)
       .putBoolean("subtitles_enabled", data.settings.subtitlesEnabled)
       .putBoolean("combat_assist", data.settings.combatAssist)
+      .putBoolean("debug_physics_overlay", data.settings.debugPhysicsOverlay)
       .apply()
   }
 }
