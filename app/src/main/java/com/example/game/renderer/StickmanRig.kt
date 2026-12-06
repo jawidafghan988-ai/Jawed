@@ -1048,6 +1048,51 @@ object StickmanRig {
         clampFeetToGround = true,
       )
 
+      PlayerState.REST_SIT -> {
+        val breathe = sin(t * 1.8f) * 0.012f
+        StickPose(
+          hipX = 0.015f,
+          hipY = 0.43f + breathe,
+          pelvisTilt = -0.04f,
+          torsoLean = 0.16f,
+          upperSpineBend = 0.12f,
+          headTilt = -0.12f,
+          shoulderL = 0.38f,
+          elbowL = 0.95f,
+          shoulderR = -0.22f,
+          elbowR = 0.92f,
+          hipL = 1.02f,
+          kneeL = -1.55f,
+          hipR = 0.62f,
+          kneeR = -1.42f,
+          footPitchL = 0.02f,
+          footPitchR = 0f,
+          clampFeetToGround = true,
+        )
+      }
+
+      PlayerState.REST_LYING -> {
+        val breathe = sin(t * 1.45f) * 0.008f
+        StickPose(
+          hipX = 0.02f,
+          hipY = 0.22f + breathe,
+          torsoLean = 1.34f,
+          upperSpineBend = 0.10f,
+          headTilt = -0.12f,
+          shoulderL = 1.05f,
+          elbowL = 0.22f,
+          shoulderR = 0.72f,
+          elbowR = 0.30f,
+          hipL = 1.48f,
+          kneeL = -0.28f,
+          hipR = 1.32f,
+          kneeR = -0.34f,
+          footPitchL = 0f,
+          footPitchR = 0f,
+          clampFeetToGround = true,
+        )
+      }
+
       PlayerState.CRAWL -> {
         val phase = if (gaitPhase >= 0f) gaitPhase else t * 7.5f
         val s = sin(phase)
