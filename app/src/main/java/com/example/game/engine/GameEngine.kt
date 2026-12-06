@@ -45,6 +45,11 @@ import com.example.game.model.WeaponType
 import com.example.game.model.WorldProp
 import com.example.game.physics.CollisionSystem
 import com.example.game.physics.PhysicsConfig
+import com.example.game.physics.ObstacleClass
+import com.example.game.physics.TraversalAction
+import com.example.game.physics.TraversalController
+import com.example.game.physics.TraversalInput
+import com.example.game.physics.TraversalTuning
 import com.example.game.renderer.StickmanRig
 import kotlin.math.PI
 import kotlin.math.abs
@@ -244,6 +249,7 @@ class GameEngine(
     private set
   private var sprintLatched = false
   private var sprintExhausted = false
+  private var restHoldTimer = 0f
   var landingImpactIntensity = 0.45f
   var grounded = false
   var groundPlatformId: String? = null
@@ -443,6 +449,7 @@ class GameEngine(
     isGroundBraking = false
     sprintLatched = false
     sprintExhausted = false
+    restHoldTimer = 0f
     landingImpactIntensity = 0.45f
     grounded = false
     groundPlatformId = null
@@ -834,6 +841,68 @@ class GameEngine(
     val jumpMult = 1f + upg.jumpLevel * 0.06f
     val overheadBlocked = isOverheadBlocked()
     val inHitLock = playerState in HIT_LOCK_STATES
+
+    // Hold crouch while stationary to sit; hold the down direction to lie down.
+    if (playerState == PlayerState.REST_SIT || playerState == PlayerState.REST_LYING) {
+      vx = 0f
+      vy = 0f
+      if (playerState == PlayerState.REST_SIT && input.joystickY > 0.82f &&
+        CollisionSystem.hasClearBodyBox(px, py, PhysicsConfig.PLAYER_HALF_WIDTH, 0.42f, platforms, obstacles)
+      ) {
+        enterPlayerState(PlayerState.REST_LYING, duration = 0f)
+      }
+      val wantsToStand = !input.isCrouchOrDown() || abs(moveDir) > 0.12f || input.jumpBufferedTimer > 0f
+      if (wantsToStand &&
+        CollisionSystem.hasClearBodyBox(px, py, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles)
+      ) {
+        restHoldTimer = 0f
+        enterPlayerState(PlayerState.IDLE, duration = 0f)
+      } else if (abs(moveDir) > 0.12f) {
+        // If the ceiling is too low to stand, move out using the current compact collider.
+        facingRight = moveDir > 0f
+        val restMove = CollisionSystem.stepCharacterPhysics(
+          startX = px,
+          startY = py,
+          startVx = moveDir * 1.15f,
+          startVy = 0f,
+          halfWidth = PhysicsConfig.PLAYER_HALF_WIDTH,
+          bodyHeight = CollisionSystem.playerHeightForState(playerState),
+          dt = dt,
+          minX = minX,
+          maxX = maxX,
+          platforms = platforms,
+          obstacles = obstacles,
+          wasGrounded = grounded,
+        )
+        px = restMove.x
+        py = restMove.y
+        vx = restMove.vx
+        vy = restMove.vy
+        grounded = restMove.grounded
+        groundPlatformId = restMove.groundPlatformId
+      }
+      return
+    }
+
+    if (grounded && input.isCrouchOrDown() && abs(moveDir) < 0.08f && abs(vx) < 0.35f && !overheadBlocked &&
+      playerState !in ATTACK_STATES && playerState !in HIT_LOCK_STATES &&
+      playerState !in TRAVERSAL_LOCK_STATES
+    ) {
+      restHoldTimer += dt
+      if (restHoldTimer >= 0.72f) {
+        val lieDown = input.joystickY > 0.82f
+        val targetHeight = if (lieDown) 0.42f else 0.78f
+        if (CollisionSystem.hasClearBodyBox(px, py, PhysicsConfig.PLAYER_HALF_WIDTH, targetHeight, platforms, obstacles)) {
+          vx = 0f
+          vy = 0f
+          enterPlayerState(if (lieDown) PlayerState.REST_LYING else PlayerState.REST_SIT, duration = 0f)
+          restHoldTimer = 0f
+          return
+        }
+      }
+    } else {
+      restHoldTimer = 0f
+    }
 
     // Weapon action button: fire Energy Bolt if Energy Weapon is equipped & has ammo, else cycle weapon
     if (!inHitLock &&
@@ -1453,6 +1522,22 @@ class GameEngine(
       if (nearbyVault != null && grounded) {
         val dir = if ((nearbyVault.x + nearbyVault.width * 0.5f) >= px) 1f else -1f
         facingRight = dir > 0f
+        val obstacleClass = when {
+          nearbyVault.kind == ObstacleKind.HIGH_CLIMB_BLOCK -> ObstacleClass.TALL_WALL
+          nearbyVault.height <= 0.75f -> ObstacleClass.LOW_BARRIER
+          nearbyVault.height <= 1.15f -> ObstacleClass.WAIST_HIGH
+          else -> ObstacleClass.CHEST_HIGH
+        }
+        val selectedTraversal = TraversalController.selectAction(
+          TraversalInput(
+            moveX = moveDir,
+            sprintHeld = input.sprint,
+            jumpPressed = input.jumpBufferedTimer > 0f,
+            grounded = grounded,
+            obstacle = obstacleClass,
+          ),
+          speed = abs(vx),
+        )
         if (nearbyVault.kind == ObstacleKind.HIGH_CLIMB_BLOCK) {
           val climbX = (nearbyVault.x + nearbyVault.width * 0.5f).coerceIn(minX, maxX)
           val climbY = nearbyVault.y + nearbyVault.height
@@ -1471,8 +1556,11 @@ class GameEngine(
             addCallout(px, py + 2.0f, "CLIMB +65", 0xFF22D3EE)
             return
           }
-        } else if (hasVaultClearance(nearbyVault, dir)) {
-          val isKongVault = nearbyVault.height > 1.15f
+        } else if (
+          (selectedTraversal == TraversalAction.VAULT || selectedTraversal == TraversalAction.KONG_VAULT) &&
+          hasVaultClearance(nearbyVault, dir)
+        ) {
+          val isKongVault = selectedTraversal == TraversalAction.KONG_VAULT
           val reqHeight = maxOf(
             if (isKongVault) PhysicsConfig.JUMP_HEIGHT_KONG_VAULT else PhysicsConfig.JUMP_HEIGHT_VAULT,
             (nearbyVault.y + nearbyVault.height - py) + 0.10f,
@@ -1492,10 +1580,10 @@ class GameEngine(
           sound.play(SfxType.VAULT)
           addCallout(px, py + 1.9f, if (isKongVault) "KONG VAULT +60" else "VAULT +50", 0xFF22D3EE)
         }
-      } else if (grounded && (abs(vx) > 2.0f || abs(moveDir) > 0.2f)) {
+      } else if (grounded && TraversalController.canEnterSlide(vx)) {
         if (abs(moveDir) > 0.1f) facingRight = moveDir > 0f
         enterPlayerState(PlayerState.SLIDE, duration = 0.44f)
-        vx = (if (facingRight) 1f else -1f) * 9.6f * speedMult
+        vx = TraversalController.slideEntryVelocity(vx, facingRight, speedMult)
         sound.play(SfxType.SLIDE)
         spawnDust(px, py, 6)
       }
@@ -1517,9 +1605,9 @@ class GameEngine(
         vy = -2.2f
         enterPlayerState(PlayerState.DROP_DOWN, duration = 0f)
         return
-      } else if (abs(vx) > 4.2f && !forcedLow && playerState != PlayerState.CRAWL) {
+      } else if (TraversalController.canEnterSlide(vx) && !forcedLow && playerState != PlayerState.CRAWL) {
         enterPlayerState(PlayerState.SLIDE, duration = 0.42f)
-        vx = (if (facingRight) 1f else -1f) * 9.2f * speedMult
+        vx = TraversalController.slideEntryVelocity(vx, facingRight, speedMult)
         sound.play(SfxType.SLIDE)
       } else if (abs(moveDir) > 0.12f) {
         facingRight = moveDir > 0f

@@ -1048,6 +1048,51 @@ object StickmanRig {
         clampFeetToGround = true,
       )
 
+      PlayerState.REST_SIT -> {
+        val breathe = sin(t * 1.8f) * 0.012f
+        StickPose(
+          hipX = 0.015f,
+          hipY = 0.43f + breathe,
+          pelvisTilt = -0.04f,
+          torsoLean = 0.16f,
+          upperSpineBend = 0.12f,
+          headTilt = -0.12f,
+          shoulderL = 0.38f,
+          elbowL = 0.95f,
+          shoulderR = -0.22f,
+          elbowR = 0.92f,
+          hipL = 1.02f,
+          kneeL = -1.55f,
+          hipR = 0.62f,
+          kneeR = -1.42f,
+          footPitchL = 0.02f,
+          footPitchR = 0f,
+          clampFeetToGround = true,
+        )
+      }
+
+      PlayerState.REST_LYING -> {
+        val breathe = sin(t * 1.45f) * 0.008f
+        StickPose(
+          hipX = 0.02f,
+          hipY = 0.22f + breathe,
+          torsoLean = 1.34f,
+          upperSpineBend = 0.10f,
+          headTilt = -0.12f,
+          shoulderL = 1.05f,
+          elbowL = 0.22f,
+          shoulderR = 0.72f,
+          elbowR = 0.30f,
+          hipL = 1.48f,
+          kneeL = -0.28f,
+          hipR = 1.32f,
+          kneeR = -0.34f,
+          footPitchL = 0f,
+          footPitchR = 0f,
+          clampFeetToGround = true,
+        )
+      }
+
       PlayerState.CRAWL -> {
         val phase = if (gaitPhase >= 0f) gaitPhase else t * 7.5f
         val s = sin(phase)
@@ -2254,20 +2299,49 @@ object StickmanRig {
           } else {
             handR
           }
-        if (weapon == WeaponType.ENERGY_WEAPON) {
-          drawLine(wColor.copy(alpha = 0.45f), butt, tip, strokeWidth = (0.105f * pixelsPerMeter).coerceAtLeast(7f), cap = StrokeCap.Round)
-          drawLine(Color.White.copy(alpha = 0.95f), butt, tip, strokeWidth = (0.034f * pixelsPerMeter).coerceAtLeast(2.6f), cap = StrokeCap.Round)
-        } else {
-          drawLine(
-            wColor.copy(alpha = 0.9f),
-            butt,
-            tip,
-            strokeWidth = ((if (weapon == WeaponType.COMBAT_SWORD) 0.052f else 0.040f) * pixelsPerMeter).coerceAtLeast(3.2f),
-            cap = StrokeCap.Round,
-          )
-          if (isAttacking) {
-            drawLine(wColor.copy(alpha = 0.42f), butt, tip, strokeWidth = (0.115f * pixelsPerMeter).coerceAtLeast(8f), cap = StrokeCap.Round)
+        val sideX = -uy
+        val sideY = ux
+        val guardCenter = Offset(handR.x + ux * 0.055f * pixelsPerMeter, handR.y + uy * 0.055f * pixelsPerMeter)
+        val guardHalf = (if (weapon == WeaponType.SHORT_BLADE) 0.095f else 0.145f) * pixelsPerMeter
+        val guardA = Offset(guardCenter.x + sideX * guardHalf, guardCenter.y + sideY * guardHalf)
+        val guardB = Offset(guardCenter.x - sideX * guardHalf, guardCenter.y - sideY * guardHalf)
+        val gripStart = Offset(handR.x - ux * 0.18f * pixelsPerMeter, handR.y - uy * 0.18f * pixelsPerMeter)
+
+        when (weapon) {
+          WeaponType.LONG_STAFF -> {
+            // Two-hand carbon staff: dark core, coloured end caps and tactile grip bands.
+            drawLine(Color(0xFF202A38).copy(alpha = alpha), butt, tip, strokeWidth = (0.092f * pixelsPerMeter).coerceAtLeast(6f), cap = StrokeCap.Round)
+            drawLine(wColor.copy(alpha = alpha * 0.92f), butt, tip, strokeWidth = (0.035f * pixelsPerMeter).coerceAtLeast(2.5f), cap = StrokeCap.Round)
+            val staffDx = tip.x - butt.x
+            val staffDy = tip.y - butt.y
+            val bandRadius = (0.045f * pixelsPerMeter).coerceAtLeast(2f)
+            drawCircle(Color(0xFFCBD5E1).copy(alpha = alpha * 0.8f), bandRadius, Offset(butt.x + staffDx * 0.16f, butt.y + staffDy * 0.16f))
+            drawCircle(Color(0xFFCBD5E1).copy(alpha = alpha * 0.8f), bandRadius, Offset(butt.x + staffDx * 0.22f, butt.y + staffDy * 0.22f))
+            drawCircle(Color(0xFFCBD5E1).copy(alpha = alpha * 0.8f), bandRadius, Offset(butt.x + staffDx * 0.78f, butt.y + staffDy * 0.78f))
+            drawCircle(Color(0xFFCBD5E1).copy(alpha = alpha * 0.8f), bandRadius, Offset(butt.x + staffDx * 0.84f, butt.y + staffDy * 0.84f))
+            drawCircle(wColor.copy(alpha = alpha), (0.075f * pixelsPerMeter).coerceAtLeast(3f), butt)
+            drawCircle(wColor.copy(alpha = alpha), (0.075f * pixelsPerMeter).coerceAtLeast(3f), tip)
           }
+          WeaponType.ENERGY_WEAPON -> {
+            // Arc blade: emissive outer field, bright plasma core, and a visible emitter guard.
+            drawLine(wColor.copy(alpha = alpha * 0.30f), butt, tip, strokeWidth = (0.17f * pixelsPerMeter).coerceAtLeast(11f), cap = StrokeCap.Round)
+            drawLine(wColor.copy(alpha = alpha * 0.72f), butt, tip, strokeWidth = (0.095f * pixelsPerMeter).coerceAtLeast(7f), cap = StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = alpha * 0.98f), butt, tip, strokeWidth = (0.026f * pixelsPerMeter).coerceAtLeast(2.2f), cap = StrokeCap.Round)
+            drawLine(Color(0xFF334155).copy(alpha = alpha), guardA, guardB, strokeWidth = (0.075f * pixelsPerMeter).coerceAtLeast(4f), cap = StrokeCap.Round)
+            drawCircle(wColor.copy(alpha = alpha), (0.085f * pixelsPerMeter).coerceAtLeast(4f), handR)
+          }
+          WeaponType.COMBAT_SWORD, WeaponType.SHORT_BLADE -> {
+            // Forged blade, bevel highlight, crossguard, wrapped grip and pommel.
+            drawLine(Color(0xFF273449).copy(alpha = alpha), gripStart, handR, strokeWidth = (0.085f * pixelsPerMeter).coerceAtLeast(4f), cap = StrokeCap.Round)
+            drawLine(wColor.copy(alpha = alpha * 0.96f), butt, tip, strokeWidth = ((if (weapon == WeaponType.COMBAT_SWORD) 0.060f else 0.047f) * pixelsPerMeter).coerceAtLeast(3.4f), cap = StrokeCap.Round)
+            drawLine(Color(0xFFE2E8F0).copy(alpha = alpha * 0.72f), Offset(butt.x + sideX * 2f, butt.y + sideY * 2f), Offset(tip.x + sideX * 2f, tip.y + sideY * 2f), strokeWidth = (0.012f * pixelsPerMeter).coerceAtLeast(1.2f), cap = StrokeCap.Round)
+            drawLine(Color(0xFFCBD5E1).copy(alpha = alpha), guardA, guardB, strokeWidth = (0.060f * pixelsPerMeter).coerceAtLeast(3.5f), cap = StrokeCap.Round)
+            drawCircle(Color(0xFF94A3B8).copy(alpha = alpha), (0.055f * pixelsPerMeter).coerceAtLeast(2.8f), gripStart)
+            if (isAttacking) {
+              drawLine(wColor.copy(alpha = 0.30f), butt, tip, strokeWidth = (0.14f * pixelsPerMeter).coerceAtLeast(9f), cap = StrokeCap.Round)
+            }
+          }
+          WeaponType.UNARMED -> Unit
         }
       }
     }
