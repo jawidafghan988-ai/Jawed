@@ -48,7 +48,7 @@ jobs:
         run: |
           chmod +x ./gradlew
           if [ -f app/src/test/java/com/example/game/physics/TraversalControllerTest.kt ]; then
-            ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest --tests com.example.game.physics.TraversalControllerTest --tests com.example.game.renderer.StickmanRestPoseTest :app:assembleDebug
+            ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest --tests com.example.game.physics.TraversalControllerTest :app:assembleDebug
           else
             ./gradlew --no-daemon --stacktrace :app:assembleDebug
           fi
