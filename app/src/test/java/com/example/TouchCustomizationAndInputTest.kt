@@ -110,12 +110,13 @@ class TouchCustomizationAndInputTest {
     // Test preset switching chip click
     composeRule.onNodeWithTag("editor_preset_compact").assertIsDisplayed().performClick()
     composeRule.waitForIdle()
-    assertEquals(ControlLayoutPreset.COMPACT, savedLayout.preset)
-
+    // The editor keeps changes in draft state until Save is pressed.
+    // Verify the persisted callback payload only after committing the draft.
     // Test save button click
     composeRule.onNodeWithTag("editor_save_button").assertIsDisplayed().performClick()
     composeRule.waitForIdle()
     assertTrue(savedCalled)
+    assertEquals(ControlLayoutPreset.COMPACT, savedLayout.preset)
     assertEquals(0.85f, savedOpacity, 0.001f)
   }
 
