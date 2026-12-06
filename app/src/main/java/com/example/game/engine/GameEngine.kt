@@ -1580,7 +1580,7 @@ class GameEngine(
           sound.play(SfxType.VAULT)
           addCallout(px, py + 1.9f, if (isKongVault) "KONG VAULT +60" else "VAULT +50", 0xFF22D3EE)
         }
-      } else if (grounded && (abs(vx) > 2.0f || abs(moveDir) > 0.2f)) {
+      } else if (grounded && TraversalController.canEnterSlide(vx)) {
         if (abs(moveDir) > 0.1f) facingRight = moveDir > 0f
         enterPlayerState(PlayerState.SLIDE, duration = 0.44f)
         vx = TraversalController.slideEntryVelocity(vx, facingRight, speedMult)
@@ -1605,7 +1605,7 @@ class GameEngine(
         vy = -2.2f
         enterPlayerState(PlayerState.DROP_DOWN, duration = 0f)
         return
-      } else if (abs(vx) >= TraversalTuning.SLIDE_MIN_ENTRY_SPEED && !forcedLow && playerState != PlayerState.CRAWL) {
+      } else if (TraversalController.canEnterSlide(vx) && !forcedLow && playerState != PlayerState.CRAWL) {
         enterPlayerState(PlayerState.SLIDE, duration = 0.42f)
         vx = TraversalController.slideEntryVelocity(vx, facingRight, speedMult)
         sound.play(SfxType.SLIDE)
