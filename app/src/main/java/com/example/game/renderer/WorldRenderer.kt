@@ -462,7 +462,7 @@ object WorldRenderer {
           project = ::project,
           rimColor = Color(tr.colorHex),
           coreColor = Color(tr.colorHex),
-          alpha = tr.alpha * 0.42f,
+          alpha = tr.alpha * 0.18f,
         )
       }
 
