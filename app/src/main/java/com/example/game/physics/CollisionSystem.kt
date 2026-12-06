@@ -655,8 +655,12 @@ object CollisionSystem {
       PlayerState.SLIDE,
       PlayerState.SLIDE_ATTACK,
       PlayerState.CROUCH,
+      PlayerState.REST_SIT,
+      PlayerState.REST_LYING,
       PlayerState.CRAWL,
       PlayerState.DIVE_ROLL,
+      PlayerState.REST_SIT -> 0.78f
+      PlayerState.REST_LYING -> 0.42f
       PlayerState.LANDING_ROLL -> PhysicsConfig.PLAYER_LOW_HEIGHT
       PlayerState.VAULT,
       PlayerState.VAULT_TWO_HAND -> PhysicsConfig.PLAYER_VAULT_HEIGHT
