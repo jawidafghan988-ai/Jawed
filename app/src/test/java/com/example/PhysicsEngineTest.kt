@@ -89,7 +89,7 @@ class PhysicsEngineTest {
     stepFixed(24)
     val steadySpeed = engine.vx
     assertTrue("Speed should ramp smoothly upward", earlySpeed > 1.0f && steadySpeed > earlySpeed)
-    assertTrue("Speed should approach target run velocity ($steadySpeed)", steadySpeed in 6.0f..7.6f)
+    assertTrue("Speed should approach target run velocity ($steadySpeed)", steadySpeed in 4.8f..6.0f)
 
     engine.input.joystickX = 0f
     stepFixed(8)
@@ -361,14 +361,14 @@ class PhysicsEngineTest {
     // Walk analog stick magnitude (~0.35)
     engine.input.joystickX = 0.35f
     stepFixed(40)
-    assertTrue("Walk speed should stay near WALK_SPEED (${engine.vx})", engine.vx in 3.8f..4.5f)
+    assertTrue("Walk speed should stay near WALK_SPEED (${engine.vx})", engine.vx in 2.2f..2.8f)
 
     // Sprint
     val stamBefore = engine.stamina
     engine.input.joystickX = 1.0f
     engine.input.sprint = true
     stepFixed(45)
-    assertTrue("Sprint speed should approach SPRINT_SPEED (${engine.vx})", engine.vx in 8.4f..9.5f)
+    assertTrue("Sprint speed should approach SPRINT_SPEED (${engine.vx})", engine.vx in 7.3f..8.0f)
     assertEquals(PlayerState.SPRINT, engine.playerState)
     assertTrue("Sprinting must consume stamina", engine.stamina < stamBefore)
   }

@@ -35,9 +35,89 @@ object CollisionSystem {
     kind == PlatformKind.ROOFTOP || kind == PlatformKind.WALL_PILLAR
 
   /**
-   * Continuous substepping AABB character movement solver.
-   * Subdivides displacement whenever delta exceeds MAX_SUBSTEP_DISPLACEMENT so high-speed
-   * dashes, falls, or knockbacks never tunnel through walls, floors, or ceilings.
+   * Returns true if the body box `[centerX - bodyHalfW, centerX + bodyHalfW] x [footY + 0.02, footY + bodyHeight - STEP_HEADROOM_MARGIN]`
+   * is free of solid walls, solid ceilings, and active obstacles. Zero per-frame allocations.
+   */
+  fun hasClearBodyBox(
+    centerX: Float,
+    footY: Float,
+    halfWidth: Float,
+    bodyHeight: Float,
+    platforms: List<Platform>,
+    obstacles: List<Obstacle>,
+    ignoreVaultObstacles: Boolean = false,
+    vaultingObstacleId: String? = null,
+  ): Boolean {
+    val boxLeft = centerX - halfWidth + 0.01f
+    val boxRight = centerX + halfWidth - 0.01f
+    val boxBottom = footY + 0.02f
+    val boxTop = footY + bodyHeight - PhysicsConfig.STEP_HEADROOM_MARGIN
+    if (boxRight <= boxLeft || boxTop <= boxBottom) return true
+
+    for (i in platforms.indices) {
+      val p = platforms[i]
+      if (p.kind == PlatformKind.LADDER) continue
+      if (boxRight <= p.left || boxLeft >= p.right) continue
+      if (isSolidWallKind(p.kind)) {
+        if (boxTop > p.bottom + 0.01f && boxBottom < p.top - 0.01f) {
+          return false
+        }
+      } else if (!isOneWayKind(p.kind)) {
+        // Solid non-wall platforms (e.g. CRANE_MOVING) block ceilings/interiors too
+        if (boxTop > p.bottom + 0.01f && boxBottom < p.top - 0.01f) {
+          return false
+        }
+      }
+    }
+
+    for (i in obstacles.indices) {
+      val obs = obstacles[i]
+      if (obs.destroyed) continue
+      if (vaultingObstacleId != null) {
+        if (obs.id == vaultingObstacleId) continue
+      } else if (ignoreVaultObstacles && (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE)) {
+        continue
+      }
+      val obsTop = obs.y + obs.height
+      if (boxRight > obs.x && boxLeft < obs.x + obs.width && boxTop > obs.y + 0.01f && boxBottom < obsTop - 0.01f) {
+        return false
+      }
+    }
+    return true
+  }
+
+  /**
+   * Finds the highest walkable platform whose top surface supports the horizontal foot envelope `[testX - footHalfWidth, testX + footHalfWidth]`
+   * within `[footY - toleranceDown, footY + toleranceUp]`. Zero per-frame allocations.
+   */
+  fun findHighestSupportPlatform(
+    testX: Float,
+    footY: Float,
+    footHalfWidth: Float,
+    platforms: List<Platform>,
+    toleranceUp: Float = 0.14f,
+    toleranceDown: Float = 0.14f,
+    excludeOneWay: Boolean = false,
+  ): Platform? {
+    var best: Platform? = null
+    var bestTop = -Float.MAX_VALUE
+    for (i in platforms.indices) {
+      val p = platforms[i]
+      if (p.kind == PlatformKind.LADDER) continue
+      if (excludeOneWay && isOneWayKind(p.kind)) continue
+      if (testX + footHalfWidth > p.left && testX - footHalfWidth < p.right) {
+        if (p.top >= footY - toleranceDown && p.top <= footY + toleranceUp && p.top > bestTop) {
+          bestTop = p.top
+          best = p
+        }
+      }
+    }
+    return best
+  }
+
+  /**
+   * Continuous substepping AABB character movement solver with bounded stair/step traversal,
+   * highest-surface ground selection, and headroom-verified solid wall/platform/obstacle resolution.
    */
   fun stepCharacterPhysics(
     startX: Float,
@@ -54,12 +134,15 @@ object CollisionSystem {
     dropThroughOneWay: Boolean = false,
     ignoreVaultObstacles: Boolean = false,
     recordWallOnRooftop: Boolean = false,
+    wasGrounded: Boolean = false,
+    vaultingObstacleId: String? = null,
   ): CollisionResult {
     var x = startX
     var y = startY
     var vx = startVx
     var vy = startVy
     var grounded = false
+    var stepGrounded = wasGrounded
     var wallContactDir = 0
     var ceilingContact = false
     var groundPlatformId: String? = null
@@ -71,9 +154,13 @@ object CollisionSystem {
     val dist = hypot(totalDx, totalDy)
     val subSteps = ceil(dist / PhysicsConfig.MAX_SUBSTEP_DISPLACEMENT).toInt().coerceIn(1, 16)
     val subDt = dt / subSteps
+    val footHalfW = (halfWidth - 0.02f).coerceAtLeast(0.14f)
 
     for (step in 0 until subSteps) {
       val prevX = x
+      val preSubVy = vy
+      val canAttemptStepUp = stepGrounded && preSubVy <= 0.05f && !dropThroughOneWay
+
       x = (x + vx * subDt).coerceIn(minX, maxX)
       if (x <= minX + 0.0001f && vx < 0f) {
         maxWallImpactVx = maxOf(maxWallImpactVx, abs(vx))
@@ -83,17 +170,86 @@ object CollisionSystem {
         vx = 0f
       }
 
-      // Horizontal pass against solid walls & solid obstacles
-      val pBottom = y + 0.09f // slight step-up skin prevents floor seam catching
+      // Controlled Step-Up pass for stairs & low raised platform edges (0 < deltaY <= MAX_STEP_UP_HEIGHT)
+      var steppedUpThisSubstep = false
+      if (canAttemptStepUp && abs(vx) > 0.001f) {
+        var bestCandTop = -Float.MAX_VALUE
+        var bestCandLeft = 0f
+        var bestCandRight = 0f
+        var foundCand = false
+
+        for (i in platforms.indices) {
+          val p = platforms[i]
+          if (p.kind == PlatformKind.LADDER) continue
+          if (dropThroughOneWay && isOneWayKind(p.kind)) continue
+          val deltaY = p.top - y
+          if (deltaY < PhysicsConfig.MIN_STEP_UP_HEIGHT || deltaY > PhysicsConfig.MAX_STEP_UP_HEIGHT) continue
+          if (y + bodyHeight <= p.bottom + 0.02f) continue
+          if (x + halfWidth <= p.left || x - halfWidth >= p.right) continue
+
+          val enteringFromLeft = vx > 0f && prevX + footHalfW <= p.left + 0.10f && x + halfWidth > p.left
+          val enteringFromRight = vx < 0f && prevX - footHalfW >= p.right - 0.10f && x - halfWidth < p.right
+          if ((enteringFromLeft || enteringFromRight) && p.top > bestCandTop) {
+            bestCandTop = p.top
+            bestCandLeft = p.left
+            bestCandRight = p.right
+            foundCand = true
+          }
+        }
+
+        for (i in obstacles.indices) {
+          val obs = obstacles[i]
+          if (obs.destroyed || obs.kind == ObstacleKind.SLIDE_OVERHEAD) continue
+          if (vaultingObstacleId != null) {
+            if (obs.id == vaultingObstacleId) continue
+          } else if (ignoreVaultObstacles && (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE)) {
+            continue
+          }
+          val obsTop = obs.y + obs.height
+          val deltaY = obsTop - y
+          if (deltaY < PhysicsConfig.MIN_STEP_UP_HEIGHT || deltaY > PhysicsConfig.MAX_STEP_UP_HEIGHT) continue
+          if (y + bodyHeight <= obs.y + 0.02f) continue
+          if (x + halfWidth <= obs.x || x - halfWidth >= obs.x + obs.width) continue
+
+          val enteringFromLeft = vx > 0f && prevX + footHalfW <= obs.x + 0.10f && x + halfWidth > obs.x
+          val enteringFromRight = vx < 0f && prevX - footHalfW >= (obs.x + obs.width) - 0.10f && x - halfWidth < obs.x + obs.width
+          if ((enteringFromLeft || enteringFromRight) && obsTop > bestCandTop) {
+            bestCandTop = obsTop
+            bestCandLeft = obs.x
+            bestCandRight = obs.x + obs.width
+            foundCand = true
+          }
+        }
+
+        if (foundCand) {
+          var stepTestX = x
+          if (vx > 0f && stepTestX + footHalfW <= bestCandLeft) {
+            stepTestX = minOf(maxX, bestCandLeft - footHalfW + 0.004f)
+          } else if (vx < 0f && stepTestX - footHalfW >= bestCandRight) {
+            stepTestX = maxOf(minX, bestCandRight + footHalfW - 0.004f)
+          }
+          val hasSupportAtTestX = stepTestX + footHalfW > bestCandLeft && stepTestX - footHalfW < bestCandRight
+          if (hasSupportAtTestX && hasClearBodyBox(stepTestX, bestCandTop, halfWidth, bodyHeight, platforms, obstacles, ignoreVaultObstacles, vaultingObstacleId)) {
+            x = stepTestX
+            y = bestCandTop
+            if (vy > 0f) vy = 0f
+            steppedUpThisSubstep = true
+          }
+        }
+      }
+
+      // Horizontal pass against solid walls & solid obstacles at current Y
+      val pBottom = y + 0.02f
       val pTop = y + bodyHeight
-      for (p in platforms) {
+      for (i in platforms.indices) {
+        val p = platforms[i]
         if (!isSolidWallKind(p.kind)) continue
-        if (pTop > p.bottom + 0.08f && pBottom < p.top - 0.08f) {
-          val movingRightIntoWall = vx > 0f && prevX + halfWidth <= p.left + 0.14f && x + halfWidth > p.left
-          val movingLeftIntoWall = vx < 0f && prevX - halfWidth >= p.right - 0.14f && x - halfWidth < p.right
+        if (pTop > p.bottom + 0.02f && pBottom < p.top - 0.02f) {
+          val movingRightIntoWall = vx > 0f && prevX + halfWidth <= p.left + 0.08f && x + halfWidth > p.left
+          val movingLeftIntoWall = vx < 0f && prevX - halfWidth >= p.right - 0.08f && x - halfWidth < p.right
           val overlapping = x + halfWidth > p.left && x - halfWidth < p.right
 
-          if (movingRightIntoWall || (overlapping && abs(prevX - p.left) <= abs(prevX - p.right))) {
+          if (movingRightIntoWall || (overlapping && abs((prevX + halfWidth) - p.left) <= abs((prevX - halfWidth) - p.right))) {
             x = p.left - halfWidth
             maxWallImpactVx = maxOf(maxWallImpactVx, abs(vx))
             vx = 0f
@@ -111,13 +267,16 @@ object CollisionSystem {
         }
       }
 
-      for (obs in obstacles) {
+      for (i in obstacles.indices) {
+        val obs = obstacles[i]
         if (obs.destroyed) continue
-        if (ignoreVaultObstacles && (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE)) {
+        if (vaultingObstacleId != null) {
+          if (obs.id == vaultingObstacleId) continue
+        } else if (ignoreVaultObstacles && (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE)) {
           continue
         }
         val obsTop = obs.y + obs.height
-        if (pTop > obs.y + 0.07f && pBottom < obsTop - 0.06f) {
+        if (pTop > obs.y + 0.02f && pBottom < obsTop - 0.02f) {
           if (x + halfWidth > obs.x && x - halfWidth < obs.x + obs.width) {
             val leftPen = abs((prevX + halfWidth) - obs.x)
             val rightPen = abs((prevX - halfWidth) - (obs.x + obs.width))
@@ -132,30 +291,33 @@ object CollisionSystem {
         }
       }
 
-      // Vertical pass (continuous floor & ceiling resolution)
+      // Vertical pass (continuous floor & ceiling resolution, highest valid surface priority)
       val prevY = y
       y += vy * subDt
       var subGrounded = false
-      val footHalfW = (halfWidth - 0.02f).coerceAtLeast(0.14f)
+      var bestGroundTop = -Float.MAX_VALUE
+      var bestGroundId: String? = null
 
-      for (p in platforms) {
+      for (i in platforms.indices) {
+        val p = platforms[i]
         if (p.kind == PlatformKind.LADDER) continue
         val isOneWay = isOneWayKind(p.kind)
         if (dropThroughOneWay && isOneWay) continue
         if (x + footHalfW <= p.left || x - footHalfW >= p.right) continue
 
-        // Floor landing check: crossed top edge while descending (or resting inside tiny skin tolerance)
+        // Floor landing check: crossed top edge while descending (or resting inside skin tolerance)
         if (vy <= 0f && prevY >= p.top - 0.16f && y <= p.top + PhysicsConfig.GROUND_SKIN) {
-          if (!subGrounded || p.top >= y) {
+          if (!subGrounded || p.top >= bestGroundTop) {
             maxImpactVy = minOf(maxImpactVy, vy)
+            bestGroundTop = p.top
+            bestGroundId = p.id
             y = p.top
             vy = 0f
             subGrounded = true
-            groundPlatformId = p.id
           }
         } else if (!isOneWay && vy > 0f && prevY + bodyHeight <= p.bottom + 0.16f && y + bodyHeight >= p.bottom) {
           // Ceiling check for solid platforms (never snap onto one-way undersides)
-          // Corner forgiveness: if character's center is very close to left/right edge and moving sideways, nudge past corner
+          // Corner forgiveness: if character's center is very close to left/right edge, nudge past corner
           val leftOverlap = (x + footHalfW) - p.left
           val rightOverlap = p.right - (x - footHalfW)
           if (leftOverlap in 0.001f..0.10f && p.bottom > prevY + bodyHeight - 0.06f) {
@@ -170,13 +332,13 @@ object CollisionSystem {
         }
       }
 
-      for (obs in obstacles) {
+      for (i in obstacles.indices) {
+        val obs = obstacles[i]
         if (obs.destroyed) continue
         val obsTop = obs.y + obs.height
         if (x + footHalfW <= obs.x || x - footHalfW >= obs.x + obs.width) continue
 
         if (obs.kind == ObstacleKind.SLIDE_OVERHEAD) {
-          // Overhead duct has solid bottom ceiling edge blocking standing jump-ups
           if (vy > 0f && prevY + bodyHeight <= obs.y + 0.16f && y + bodyHeight >= obs.y) {
             y = obs.y - bodyHeight
             vy = 0f
@@ -185,47 +347,113 @@ object CollisionSystem {
           continue
         }
 
-        if (ignoreVaultObstacles && (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE)) {
+        if (vaultingObstacleId != null) {
+          if (obs.id == vaultingObstacleId) continue
+        } else if (ignoreVaultObstacles && (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE)) {
           continue
         }
         if (vy <= 0f && prevY >= obsTop - 0.16f && y <= obsTop + PhysicsConfig.GROUND_SKIN) {
-          maxImpactVy = minOf(maxImpactVy, vy)
-          y = obsTop
-          vy = 0f
-          subGrounded = true
-          groundPlatformId = obs.id
+          if (!subGrounded || obsTop >= bestGroundTop) {
+            maxImpactVy = minOf(maxImpactVy, vy)
+            bestGroundTop = obsTop
+            bestGroundId = obs.id
+            y = obsTop
+            vy = 0f
+            subGrounded = true
+          }
         }
       }
 
+      // Controlled Step-Down ground snap for stairs & descending moving cranes (only when already grounded & not jumping/dropping)
+      if (!subGrounded && !steppedUpThisSubstep && stepGrounded && preSubVy <= 0.05f && !dropThroughOneWay) {
+        var snapTop = -Float.MAX_VALUE
+        var snapId: String? = null
+        var foundSnap = false
+
+        for (i in platforms.indices) {
+          val p = platforms[i]
+          if (p.kind == PlatformKind.LADDER) continue
+          if (x + footHalfW <= p.left || x - footHalfW >= p.right) continue
+          val drop = prevY - p.top
+          if (drop in 0.0001f..PhysicsConfig.MAX_STEP_UP_HEIGHT && p.top > snapTop) {
+            snapTop = p.top
+            snapId = p.id
+            foundSnap = true
+          }
+        }
+        for (i in obstacles.indices) {
+          val obs = obstacles[i]
+          if (obs.destroyed || obs.kind == ObstacleKind.SLIDE_OVERHEAD) continue
+          if (vaultingObstacleId != null) {
+            if (obs.id == vaultingObstacleId) continue
+          } else if (ignoreVaultObstacles && (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE)) {
+            continue
+          }
+          if (x + footHalfW <= obs.x || x - footHalfW >= obs.x + obs.width) continue
+          val obsTop = obs.y + obs.height
+          val drop = prevY - obsTop
+          if (drop in 0.0001f..PhysicsConfig.MAX_STEP_UP_HEIGHT && obsTop > snapTop) {
+            snapTop = obsTop
+            snapId = obs.id
+            foundSnap = true
+          }
+        }
+
+        if (foundSnap && hasClearBodyBox(x, snapTop, halfWidth, bodyHeight, platforms, obstacles, ignoreVaultObstacles, vaultingObstacleId)) {
+          y = snapTop
+          vy = 0f
+          subGrounded = true
+          bestGroundId = snapId
+        }
+      }
+
+      if (subGrounded) {
+        groundPlatformId = bestGroundId
+      }
       grounded = subGrounded
+      stepGrounded = subGrounded
     }
 
-    // Grounded contact stability check when vy == 0 so standing still keeps grounded=true consistently
+    // Grounded contact stability check when vy == 0: always selects HIGHEST valid surface inside GROUND_SKIN
     if (!grounded && vy <= 0.001f && vy >= -0.05f) {
-      val footHalfW = (halfWidth - 0.02f).coerceAtLeast(0.14f)
-      for (p in platforms) {
+      var bestStableTop = -Float.MAX_VALUE
+      var bestStableId: String? = null
+      var foundStable = false
+
+      for (i in platforms.indices) {
+        val p = platforms[i]
         if (p.kind == PlatformKind.LADDER) continue
         if (dropThroughOneWay && isOneWayKind(p.kind)) continue
         if (x + footHalfW > p.left && x - footHalfW < p.right && abs(y - p.top) <= PhysicsConfig.GROUND_SKIN) {
-          y = p.top
-          vy = 0f
-          grounded = true
-          groundPlatformId = p.id
-          break
-        }
-      }
-      if (!grounded) {
-        for (obs in obstacles) {
-          if (obs.destroyed || obs.kind == ObstacleKind.SLIDE_OVERHEAD) continue
-          val obsTop = obs.y + obs.height
-          if (x + footHalfW > obs.x && x - footHalfW < obs.x + obs.width && abs(y - obsTop) <= PhysicsConfig.GROUND_SKIN) {
-            y = obsTop
-            vy = 0f
-            grounded = true
-            groundPlatformId = obs.id
-            break
+          if (!foundStable || p.top > bestStableTop) {
+            bestStableTop = p.top
+            bestStableId = p.id
+            foundStable = true
           }
         }
+      }
+      for (i in obstacles.indices) {
+        val obs = obstacles[i]
+        if (obs.destroyed || obs.kind == ObstacleKind.SLIDE_OVERHEAD) continue
+        if (vaultingObstacleId != null) {
+          if (obs.id == vaultingObstacleId) continue
+        } else if (ignoreVaultObstacles && (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE)) {
+          continue
+        }
+        val obsTop = obs.y + obs.height
+        if (x + footHalfW > obs.x && x - footHalfW < obs.x + obs.width && abs(y - obsTop) <= PhysicsConfig.GROUND_SKIN) {
+          if (!foundStable || obsTop > bestStableTop) {
+            bestStableTop = obsTop
+            bestStableId = obs.id
+            foundStable = true
+          }
+        }
+      }
+      if (foundStable) {
+        y = bestStableTop
+        vy = 0f
+        grounded = true
+        groundPlatformId = bestStableId
       }
     }
 
@@ -253,9 +481,12 @@ object CollisionSystem {
     platforms: List<Platform>,
     toleranceDown: Float = 0.45f,
   ): Boolean {
-    for (p in platforms) {
+    for (i in platforms.indices) {
+      val p = platforms[i]
       if (p.kind == PlatformKind.LADDER || p.kind == PlatformKind.HAZARD_ELECTRIC) continue
-      if (testX in (p.left + 0.08f)..(p.right - 0.08f) && p.top in (footY - toleranceDown)..(footY + 0.25f)) {
+      if (testX in (p.left + 0.08f)..(p.right - 0.08f) &&
+        p.top in (footY - toleranceDown)..(footY + PhysicsConfig.MAX_STEP_UP_HEIGHT + 0.02f)
+      ) {
         return true
       }
     }
@@ -406,6 +637,8 @@ object CollisionSystem {
       PlayerState.CRAWL,
       PlayerState.DIVE_ROLL,
       PlayerState.LANDING_ROLL -> PhysicsConfig.PLAYER_LOW_HEIGHT
+      PlayerState.VAULT,
+      PlayerState.VAULT_TWO_HAND -> PhysicsConfig.PLAYER_VAULT_HEIGHT
       else -> PhysicsConfig.PLAYER_STAND_HEIGHT
     }
 }

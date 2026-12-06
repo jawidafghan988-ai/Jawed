@@ -87,11 +87,11 @@ class GroundLocomotionTest {
       velocities.add(engine.vx)
     }
 
-    assertTrue("First frame must accelerate progressively, not hit cap immediately (${velocities[0]})", velocities[0] in 0.4f..1.8f)
+    assertTrue("First frame must accelerate gently without instant snap (${velocities[0]})", velocities[0] in 0.25f..0.55f)
     for (i in 1 until velocities.size) {
       assertTrue("Velocity should ramp monotonically (${velocities[i - 1]} -> ${velocities[i]})", velocities[i] >= velocities[i - 1])
     }
-    assertTrue("By 0.30s should exceed 5.5 m/s smoothly (${velocities.last()})", velocities.last() > 5.5f)
+    assertTrue("By 0.30s should ramp smoothly above 4.8 m/s (${velocities.last()})", velocities.last() > 4.8f)
   }
 
   @Test
@@ -139,12 +139,12 @@ class GroundLocomotionTest {
   fun `05 releasing movement input triggers smooth controlled deceleration to rest`() {
     engine.input.joystickX = 0.75f
     stepFixed(45)
-    assertTrue(engine.vx > 6.5f)
+    assertTrue(engine.vx > 5.4f)
 
     engine.input.joystickX = 0f
     var prevV = engine.vx
     var decreasedEveryMovingFrame = true
-    repeat(30) {
+    repeat(35) {
       engine.step(PhysicsConfig.FIXED_DT)
       if (engine.vx > prevV + 0.001f) decreasedEveryMovingFrame = false
       prevV = engine.vx
@@ -167,18 +167,28 @@ class GroundLocomotionTest {
     assertEquals(0f, engine.vx, 0.001f)
     assertTrue("Walk stopping distance should be compact (< 0.42m, actual=$walkSlideDist)", walkSlideDist in 0.12f..0.42f)
 
-    // Sprint stop distance (includes DECEL_STOP state)
+    // Run stop distance
+    engine.input.joystickX = 0.75f
+    stepFixed(45)
+    val runStopStartX = engine.px
+    engine.input.joystickX = 0f
+    stepFixed(40)
+    val runSlideDist = engine.px - runStopStartX
+    assertEquals(0f, engine.vx, 0.001f)
+    assertTrue("Run stopping distance should feel natural (0.45..0.95m, actual=$runSlideDist)", runSlideDist in 0.45f..0.95f)
+
+    // Sprint stop distance (includes DECEL_STOP state with acceleration-capped braking)
     engine.input.joystickX = 1.0f
     engine.input.sprint = true
     stepFixed(55)
     val sprintStopStartX = engine.px
     engine.input.joystickX = 0f
     engine.input.sprint = false
-    stepFixed(45)
+    stepFixed(50)
     val sprintSlideDist = engine.px - sprintStopStartX
     assertEquals(0f, engine.vx, 0.001f)
     assertEquals(PlayerState.IDLE, engine.playerState)
-    assertTrue("Sprint stopping distance should be controlled (< 0.80m, actual=$sprintSlideDist)", sprintSlideDist in 0.25f..0.80f)
+    assertTrue("Sprint stopping distance should show inertia without ice-skating (0.90..1.55m, actual=$sprintSlideDist)", sprintSlideDist in 0.90f..1.55f)
   }
 
   @Test
@@ -196,9 +206,9 @@ class GroundLocomotionTest {
 
     stepFixed(20)
     assertFalse("After crossing zero velocity, facing must be left", engine.facingRight)
-    assertTrue("Should accelerate smoothly left after turn (${engine.vx})", engine.vx < -2.5f)
+    assertTrue("Should accelerate smoothly left after turn (${engine.vx})", engine.vx < -1.8f)
 
-    // High-speed reversal: PIVOT_TURN brakes smoothly without abrupt 78% 1-frame snap
+    // High-speed reversal: PIVOT_TURN brakes smoothly without abrupt 1-frame snap and exits straight into locomotion
     clearToFlatTestStrip()
     engine.input.joystickX = 1.0f
     engine.input.sprint = true
@@ -207,10 +217,23 @@ class GroundLocomotionTest {
     engine.input.joystickX = -1.0f
     engine.step(PhysicsConfig.FIXED_DT)
     assertEquals(PlayerState.PIVOT_TURN, engine.playerState)
-    assertTrue("First pivot frame should retain realistic braking deceleration (> 35% speed)", engine.vx > sprintBeforeTurn * 0.35f)
+    assertTrue("First pivot frame should retain physically bounded braking deceleration (> 85% speed)", engine.vx > sprintBeforeTurn * 0.85f)
 
-    stepFixed(30)
-    assertTrue("Should cleanly accelerate into opposite run/sprint after pivot (${engine.vx})", engine.vx < -6.0f)
+    var flashedIdleAfterPivot = false
+    var exitedPivot = false
+    repeat(30) {
+      val prevState = engine.playerState
+      engine.step(PhysicsConfig.FIXED_DT)
+      if (prevState == PlayerState.PIVOT_TURN && engine.playerState == PlayerState.IDLE) {
+        flashedIdleAfterPivot = true
+      }
+      if (prevState == PlayerState.PIVOT_TURN && engine.playerState != PlayerState.PIVOT_TURN) {
+        exitedPivot = true
+      }
+    }
+    assertTrue("PIVOT_TURN should exit within 30 frames", exitedPivot)
+    assertFalse("PIVOT_TURN must transition straight into movement without a 1-frame IDLE flash", flashedIdleAfterPivot)
+    assertTrue("Should cleanly accelerate into opposite run/sprint after pivot (${engine.vx})", engine.vx < -5.5f)
   }
 
   @Test
@@ -233,7 +256,7 @@ class GroundLocomotionTest {
     val (vx60, px60) = simulateLocomotion(60)
     val (vx120, px120) = simulateLocomotion(120)
 
-    assertEquals("30Hz run speed must match 60Hz closely", vx60, vx30, 0.20f)
+    assertEquals("30Hz run speed must match 60Hz closely", vx60, vx30, 0.25f)
     assertEquals("120Hz run speed must match 60Hz closely", vx60, vx120, 0.15f)
     assertEquals("30Hz traveled distance must match 60Hz closely", px60, px30, 0.25f)
     assertEquals("120Hz traveled distance must match 60Hz closely", px60, px120, 0.18f)
@@ -252,7 +275,7 @@ class GroundLocomotionTest {
       )
     )
     engine.input.joystickX = 0.75f
-    stepFixed(60) // reach wall and push for several frames
+    stepFixed(85) // reach wall 5.7m away at calibrated RUN_SPEED and push for several frames
 
     val wallSurfaceX = 26f - PhysicsConfig.PLAYER_HALF_WIDTH
     assertTrue("Player must not penetrate wall (px=${engine.px} <= $wallSurfaceX)", engine.px <= wallSurfaceX + 0.001f)
@@ -290,7 +313,7 @@ class GroundLocomotionTest {
     // Biomechanical posture differentiation
     assertTrue("Run torso lean (${runPose.torsoLean}) must exceed walk (${walkPose.torsoLean})", runPose.torsoLean > walkPose.torsoLean + 0.08f)
     assertTrue("Sprint torso lean (${sprintPose.torsoLean}) must exceed run (${runPose.torsoLean})", sprintPose.torsoLean > runPose.torsoLean + 0.05f)
-    assertTrue("Run elbow should bend sharper than relaxed walk elbow", runPose.elbowL > walkPose.elbowL - 0.1f || sprintPose.torsoLean > walkPose.torsoLean)
+    assertTrue("Run elbow should bend sharper than relaxed walk elbow", runPose.elbowL > walkPose.elbowL - 0.05f)
 
     // Zero-slip stance kinematic check: foot sweep / stanceDuty must equal world cycle length
     for (speed in listOf(PhysicsConfig.WALK_SPEED, PhysicsConfig.RUN_SPEED, PhysicsConfig.SPRINT_SPEED)) {
@@ -304,10 +327,283 @@ class GroundLocomotionTest {
     // Stop moving and verify character does NOT keep running in place
     engine.input.joystickX = 0f
     engine.input.sprint = false
-    stepFixed(45)
+    stepFixed(50)
     assertEquals(PlayerState.IDLE, engine.playerState)
     val restGait = engine.gaitPhase
     stepFixed(20)
     assertEquals("Gait phase must stay stationary at rest", restGait, engine.gaitPhase, 0.0001f)
+  }
+
+  @Test
+  fun `11 digital run does not auto-sprint and analog tiers scale smoothly`() {
+    // Full digital input (moveRight without sprint=true) and full joystickX=1.0f without sprint must run, not auto-sprint
+    engine.input.moveRight = true
+    stepFixed(60)
+    assertEquals(PlayerState.RUN, engine.playerState)
+    assertEquals("Digital moveRight without sprint must settle at RUN_SPEED", PhysicsConfig.RUN_SPEED, engine.vx, 0.10f)
+
+    clearToFlatTestStrip()
+    engine.input.joystickX = 1.0f
+    engine.input.sprint = false
+    stepFixed(60)
+    assertEquals(PlayerState.RUN, engine.playerState)
+    assertEquals("Full joystick without sprint toggle must settle at RUN_SPEED", PhysicsConfig.RUN_SPEED, engine.vx, 0.10f)
+
+    // Slow analog creep stays distinctly slower than full walk
+    clearToFlatTestStrip()
+    engine.input.joystickX = 0.18f
+    stepFixed(50)
+    assertEquals(PlayerState.WALK, engine.playerState)
+    assertTrue("Slow walk creep should be ~1.6-2.0 m/s (${engine.vx})", engine.vx in 1.55f..2.05f)
+
+    // Explicit sprint activates SPRINT and consumes stamina down cleanly before dropping to RUN
+    clearToFlatTestStrip()
+    engine.stamina = 7.0f
+    engine.input.moveRight = true
+    engine.input.sprint = true
+    stepFixed(10)
+    assertTrue("Sprint should engage above threshold", engine.vx > PhysicsConfig.WALK_SPEED)
+    stepFixed(75) // drains stamina cleanly below 0.5f and transitions to RUN
+    assertTrue("Exhausted sprint should drop back to RUN smoothly", engine.playerState == PlayerState.RUN)
+    assertEquals(PhysicsConfig.RUN_SPEED, engine.vx, 0.25f)
+  }
+
+  @Test
+  fun `12 world-space stance foot stays locked to ground with zero slip and zero steady-state phase lag`() {
+    val twoPi = (2.0 * kotlin.math.PI).toFloat()
+
+    data class GaitTestCase(val label: String, val joyX: Float, val sprint: Boolean, val expectedState: PlayerState)
+    val cases = listOf(
+      GaitTestCase("WALK", 0.38f, false, PlayerState.WALK),
+      GaitTestCase("RUN", 0.78f, false, PlayerState.RUN),
+      GaitTestCase("SPRINT", 1.0f, true, PlayerState.SPRINT),
+    )
+
+    for (tc in cases) {
+      clearToFlatTestStrip()
+      engine.input.joystickX = tc.joyX
+      engine.input.sprint = tc.sprint
+      // Reach steady state and exhaust entry transition envelope
+      repeat(75) {
+        engine.step(PhysicsConfig.FIXED_DT)
+        StickmanRig.blendedPoseForPlayer(
+          state = engine.playerState,
+          t = engine.animTime,
+          vx = engine.vx,
+          vy = engine.vy,
+          dt = PhysicsConfig.FIXED_DT,
+          weapon = engine.saveData.equippedWeapon,
+          gaitPhase = engine.gaitPhase,
+          accelX = engine.locomotionAccelX,
+          facingRight = engine.facingRight,
+          isBraking = engine.isGroundBraking,
+        )
+      }
+      assertEquals("${tc.label} must be in ${tc.expectedState}", tc.expectedState, engine.playerState)
+
+      val duty = PhysicsConfig.gaitStanceDuty(abs(engine.vx))
+      var prevFootLX: Float? = null
+      var prevFootRX: Float? = null
+      var maxStepSlipL = 0f
+      var maxStepSlipR = 0f
+      var stanceSamples = 0
+
+      repeat(90) {
+        engine.step(PhysicsConfig.FIXED_DT)
+        val blended = StickmanRig.blendedPoseForPlayer(
+          state = engine.playerState,
+          t = engine.animTime,
+          vx = engine.vx,
+          vy = engine.vy,
+          dt = PhysicsConfig.FIXED_DT,
+          weapon = engine.saveData.equippedWeapon,
+          gaitPhase = engine.gaitPhase,
+          accelX = engine.locomotionAccelX,
+          facingRight = engine.facingRight,
+          isBraking = engine.isGroundBraking,
+        )
+        val rawTarget = StickmanRig.poseForPlayer(
+          state = engine.playerState,
+          t = engine.animTime,
+          vx = engine.vx,
+          vy = engine.vy,
+          weapon = engine.saveData.equippedWeapon,
+          gaitPhase = engine.gaitPhase,
+          accelX = engine.locomotionAccelX,
+          facingRight = engine.facingRight,
+          isBraking = engine.isGroundBraking,
+        )
+        // Zero steady-state phase lag: blended pose must match target pose exactly
+        assertEquals("${tc.label} steady gait must have 0 lag on hipL", rawTarget.hipL, blended.hipL, 0.002f)
+        assertEquals("${tc.label} steady gait must have 0 lag on hipR", rawTarget.hipR, blended.hipR, 0.002f)
+
+        val anchors = StickmanRig.computeWorldSkeletonAnchors(engine.px, engine.py, engine.facingRight, blended)
+        assertTrue("${tc.label} left foot must never clip underground (${anchors.footLY})", anchors.footLY >= 0.04f)
+        assertTrue("${tc.label} right foot must never clip underground (${anchors.footRY})", anchors.footRY >= 0.04f)
+
+        val uL = (((engine.gaitPhase / twoPi) % 1f) + 1f) % 1f
+        val uR = ((((engine.gaitPhase + kotlin.math.PI.toFloat()) / twoPi) % 1f) + 1f) % 1f
+
+        val stanceLimit = if (duty > 0.50f) 0.48f else duty * 0.72f
+        if (uL in (duty * 0.08f)..stanceLimit) {
+          stanceSamples++
+          prevFootLX?.let { prev ->
+            maxStepSlipL = maxOf(maxStepSlipL, abs(anchors.footLX - prev))
+          }
+          prevFootLX = anchors.footLX
+        } else {
+          prevFootLX = null
+        }
+
+        if (uR in (duty * 0.08f)..stanceLimit) {
+          stanceSamples++
+          prevFootRX?.let { prev ->
+            maxStepSlipR = maxOf(maxStepSlipR, abs(anchors.footRX - prev))
+          }
+          prevFootRX = anchors.footRX
+        } else {
+          prevFootRX = null
+        }
+      }
+
+      assertTrue("${tc.label} should sample multiple stance frames", stanceSamples >= 25)
+      assertTrue("${tc.label} left stance foot slip per frame must stay <= 0.012m (actual=$maxStepSlipL)", maxStepSlipL <= 0.012f)
+      assertTrue("${tc.label} right stance foot slip per frame must stay <= 0.012m (actual=$maxStepSlipR)", maxStepSlipR <= 0.012f)
+    }
+  }
+
+  @Test
+  fun `13 sprint flight phase lifts both feet cleanly without downward ground-clamp yank`() {
+    engine.input.joystickX = 1.0f
+    engine.input.sprint = true
+    stepFixed(65)
+    assertEquals(PlayerState.SPRINT, engine.playerState)
+
+    var maxMinFootClearance = 0f
+    var flightFrames = 0
+    var minHipY = Float.MAX_VALUE
+    var maxHipY = 0f
+    repeat(45) {
+      engine.step(PhysicsConfig.FIXED_DT)
+      val pose = StickmanRig.poseForPlayer(
+        state = engine.playerState,
+        t = engine.animTime,
+        vx = engine.vx,
+        vy = engine.vy,
+        gaitPhase = engine.gaitPhase,
+        accelX = engine.locomotionAccelX,
+        facingRight = engine.facingRight,
+        isBraking = engine.isGroundBraking,
+      )
+      val anchors = StickmanRig.computeWorldSkeletonAnchors(engine.px, engine.py, engine.facingRight, pose)
+      val minFootY = minOf(anchors.footLY, anchors.footRY)
+      if (minFootY > maxMinFootClearance) maxMinFootClearance = minFootY
+      if (minFootY > 0.08f) flightFrames++
+      minHipY = minOf(minHipY, anchors.hipY)
+      maxHipY = maxOf(maxHipY, anchors.hipY)
+    }
+
+    assertTrue("Sprint must exhibit genuine double-float flight frames (count=$flightFrames, peakMinFootY=$maxMinFootClearance)", flightFrames >= 4 && maxMinFootClearance > 0.09f)
+    assertTrue("Pelvis vertical oscillation must stay natural (0.03..0.05m)", (maxHipY - minHipY) in 0.025f..0.06f)
+  }
+
+  @Test
+  fun `14 blended pose continuity across full IDLE-WALK-RUN-SPRINT-PIVOT-DECEL cycle has no pops or moonwalk`() {
+    var prevPose = StickmanRig.blendedPoseForPlayer(engine.playerState, engine.animTime, engine.vx, engine.vy, PhysicsConfig.FIXED_DT)
+    var maxDeltaHip = 0f
+    var maxDeltaHipY = 0f
+    var negativeTwistSeenInPivot = false
+    var positiveTwistSeenInPivot = false
+
+    fun stepAndCheck(frames: Int) {
+      repeat(frames) {
+        engine.step(PhysicsConfig.FIXED_DT)
+        val pose = StickmanRig.blendedPoseForPlayer(
+          state = engine.playerState,
+          t = engine.animTime,
+          vx = engine.vx,
+          vy = engine.vy,
+          dt = PhysicsConfig.FIXED_DT,
+          weapon = engine.saveData.equippedWeapon,
+          progress = if (engine.stateDuration > 0.0001f) engine.stateProgress else -1f,
+          gaitPhase = engine.gaitPhase,
+          impactIntensity = engine.landingImpactIntensity,
+          wallContactDir = engine.wallContactDir,
+          accelX = engine.locomotionAccelX,
+          facingRight = engine.facingRight,
+          isBraking = engine.isGroundBraking,
+        )
+        assertFalse(pose.hipY.isNaN() || pose.hipL.isNaN() || pose.kneeL.isNaN())
+        maxDeltaHip = maxOf(maxDeltaHip, abs(pose.hipL - prevPose.hipL), abs(pose.hipR - prevPose.hipR))
+        maxDeltaHipY = maxOf(maxDeltaHipY, abs(pose.hipY - prevPose.hipY))
+        if (engine.playerState == PlayerState.PIVOT_TURN) {
+          if (pose.twistYaw < -0.15f) negativeTwistSeenInPivot = true
+          if (pose.twistYaw > 0.05f) positiveTwistSeenInPivot = true
+        }
+        prevPose = pose
+      }
+    }
+
+    engine.input.joystickX = 0.35f; stepAndCheck(30) // IDLE -> WALK
+    engine.input.joystickX = 0.75f; stepAndCheck(30) // WALK -> RUN
+    engine.input.joystickX = 1.0f; engine.input.sprint = true; stepAndCheck(40) // RUN -> SPRINT
+    engine.input.joystickX = -1.0f; stepAndCheck(35) // SPRINT -> PIVOT_TURN -> SPRINT left
+    engine.input.joystickX = 0f; engine.input.sprint = false; stepAndCheck(50) // SPRINT -> DECEL_STOP -> IDLE
+
+    assertEquals(PlayerState.IDLE, engine.playerState)
+    assertTrue("No harsh 1-frame hip snap across all transitions (maxDeltaHip=$maxDeltaHip)", maxDeltaHip < 0.36f)
+    assertTrue("No harsh 1-frame pelvis vertical pop (maxDeltaHipY=$maxDeltaHipY)", maxDeltaHipY < 0.06f)
+    assertTrue("PIVOT_TURN twistYaw must progressively rotate through turn instead of snapping", negativeTwistSeenInPivot && positiveTwistSeenInPivot)
+  }
+
+  @Test
+  fun `15 speed upgrades and sensitivity settings preserve calibrated movement behavior`() {
+    engine.collectibles.add(
+      com.example.game.model.Collectible(
+        id = "spd_tok",
+        x = engine.px,
+        y = engine.py + 0.5f,
+        kind = com.example.game.model.CollectibleKind.UPGRADE_TOKEN,
+        title = "Token",
+      )
+    )
+    stepFixed(1)
+    assertTrue(engine.purchaseUpgrade("speed"))
+    engine.input.joystickX = 0.78f
+    stepFixed(60)
+    assertEquals("Level 1 speed upgrade should scale RUN_SPEED by 1.08x", PhysicsConfig.RUN_SPEED * 1.08f, engine.vx, 0.18f)
+
+    clearToFlatTestStrip()
+    engine.updateSettings { it.copy(controlSensitivity = 1.4f) }
+    engine.input.joystickX = 0.78f
+    stepFixed(55)
+    assertEquals("Higher control sensitivity must reach identical steady RUN cap", PhysicsConfig.RUN_SPEED * 1.08f, engine.vx, 0.18f)
+  }
+
+  @Test
+  fun `16 chapter 1 widest rooftop gap remains cleanly jump-clearable at calibrated RUN_SPEED`() {
+    engine.enemies.clear()
+    engine.obstacles.clear()
+    engine.platforms.clear()
+    // Simulate Chapter 1 rooftop gap (3.6m wide, +0.5m elevation)
+    engine.platforms.add(Platform("roof_left", x = 0f, y = 0f, width = 20f, height = 4f, kind = PlatformKind.ROOFTOP))
+    engine.platforms.add(Platform("roof_right", x = 23.6f, y = 0.5f, width = 20f, height = 4.5f, kind = PlatformKind.ROOFTOP))
+    engine.px = 16.5f
+    engine.py = 0f
+    engine.vx = 0f
+    engine.vy = 0f
+    engine.grounded = true
+    engine.playerState = PlayerState.IDLE
+
+    engine.input.moveRight = true // pure run without sprint
+    var jumped = false
+    repeat(110) {
+      if (!jumped && engine.px >= 19.6f) {
+        engine.input.triggerJump()
+        jumped = true
+      }
+      engine.step(PhysicsConfig.FIXED_DT)
+    }
+    assertTrue("Calibrated RUN_SPEED must clear 3.6m +0.5m rooftop gap cleanly (px=${engine.px}, py=${engine.py})", engine.grounded && engine.px > 23.6f && engine.py >= 0.48f)
   }
 }

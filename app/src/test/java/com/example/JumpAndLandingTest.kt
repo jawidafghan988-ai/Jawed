@@ -202,7 +202,7 @@ class JumpAndLandingTest {
     engine.input.sprint = true
     stepFixed(50)
     val sprintVx = engine.vx
-    assertTrue("Should be near sprint speed before jump", sprintVx > 8.6f)
+    assertTrue("Should be near sprint speed before jump", sprintVx > 7.4f)
 
     // Trigger running sprint jump while still holding forward direction
     engine.input.sprint = false // ensure releasing sprint toggle alone doesn't slam brakes mid-air

@@ -26,6 +26,7 @@ object PhysicsConfig {
   const val PLAYER_HALF_WIDTH: Float = 0.30f
   const val PLAYER_STAND_HEIGHT: Float = 1.72f
   const val PLAYER_LOW_HEIGHT: Float = 0.80f
+  const val PLAYER_VAULT_HEIGHT: Float = 1.08f
   const val PLAYER_MASS: Float = 72.0f
   const val PLAYER_MAX_POISE: Float = 45.0f
 
@@ -37,22 +38,35 @@ object PhysicsConfig {
   const val JUMP_HEIGHT_BACK_FLIP: Float = 2.10f
   const val JUMP_HEIGHT_WALL: Float = 2.20f
   const val JUMP_HEIGHT_DOUBLE: Float = 1.95f
-  const val JUMP_HEIGHT_VAULT: Float = 0.56f
-  const val JUMP_HEIGHT_KONG_VAULT: Float = 0.74f
+  const val JUMP_HEIGHT_VAULT: Float = 1.12f
+  const val JUMP_HEIGHT_KONG_VAULT: Float = 1.32f
 
   // Locomotion speeds (m/s) & frame-rate-independent response rates (1/s)
-  const val WALK_SPEED: Float = 4.2f
-  const val RUN_SPEED: Float = 7.2f
-  const val SPRINT_SPEED: Float = 9.2f
-  const val CRAWL_SPEED: Float = 2.95f
+  // Viewport height ~5.05m (~9.0m wide at 16:9); 1.72m character walks briskly at 2.5 m/s, runs at 5.8 m/s, sprints at 7.8 m/s
+  const val WALK_SPEED: Float = 2.5f
+  const val RUN_SPEED: Float = 5.8f
+  const val SPRINT_SPEED: Float = 7.8f
+  const val CRAWL_SPEED: Float = 1.95f
 
-  const val WALK_ACCEL_RATE: Float = 11.5f
-  const val RUN_ACCEL_RATE: Float = 9.8f
-  const val SPRINT_ACCEL_RATE: Float = 8.4f
+  const val WALK_ACCEL_RATE: Float = 7.5f
+  const val RUN_ACCEL_RATE: Float = 7.8f
+  const val SPRINT_ACCEL_RATE: Float = 7.2f
+  const val WALK_MAX_ACCEL: Float = 11.0f
+  const val RUN_MAX_ACCEL: Float = 25.0f
+  const val SPRINT_MAX_ACCEL: Float = 28.0f
   const val GROUND_ACCEL: Float = 40.0f // legacy scalar retained for air/additive reference
-  const val GROUND_DECEL_DAMPING: Float = 14.5f
-  const val GROUND_PIVOT_BRAKE_RATE: Float = 24.0f
+  const val GROUND_DECEL_DAMPING: Float = 9.5f
+  const val GROUND_DECEL_MAX_RATE: Float = 24.0f
+  const val GROUND_PIVOT_BRAKE_RATE: Float = 18.0f
+  const val GROUND_PIVOT_MAX_DECEL: Float = 32.0f
   const val MIN_GROUND_SPEED_SNAP: Float = 0.08f
+  const val IDLE_STOP_SPEED_THRESHOLD: Float = 0.12f
+  const val RUN_STATE_SPEED_THRESHOLD: Float = 3.4f
+  const val SPRINT_STATE_SPEED_THRESHOLD: Float = 6.3f
+  const val PIVOT_TURN_MIN_SPEED: Float = 4.2f
+  const val DECEL_STOP_MIN_SPEED: Float = 4.8f
+  const val GROUND_REVERSE_SNAP_SPEED: Float = 0.25f
+
   const val AIR_ACCEL: Float = 20.0f
   const val AIR_ACCEL_RATE: Float = 4.6f
   const val AIR_TURN_RATE: Float = 5.2f
@@ -64,6 +78,16 @@ object PhysicsConfig {
   const val MAX_SUBSTEP_DISPLACEMENT: Float = 0.18f
   const val GROUND_SKIN: Float = 0.03f
   const val LEDGE_CHECK_OFFSET: Float = 0.36f
+
+  // Stage 2: Surface, stair/step traversal & ladder climbing constants
+  const val MAX_STEP_UP_HEIGHT: Float = 0.36f
+  const val MIN_STEP_UP_HEIGHT: Float = 0.01f
+  const val STEP_HEADROOM_MARGIN: Float = 0.03f
+  const val LADDER_CLIMB_SPEED: Float = 4.6f
+  const val LADDER_DESCEND_SPEED: Float = 4.2f
+  const val LADDER_ATTACH_HALF_RANGE: Float = 0.24f
+  const val LADDER_CENTER_SNAP_RATE: Float = 16.0f
+  const val LADDER_CYCLE_LENGTH_METERS: Float = 0.84f
 
   // Enemy separation & stability
   const val ENTITY_SEPARATION_STIFFNESS: Float = 18.0f
@@ -87,6 +111,18 @@ object PhysicsConfig {
   }
 
   /**
+   * Capped-deceleration exponential damping for smooth stopping inertia without sudden frame-1 velocity snaps.
+   */
+  fun expDampCapped(value: Float, damping: Float, maxDecel: Float, dt: Float): Float {
+    if (damping <= 0f || dt <= 0f) return value
+    val expNext = expDamp(value, damping, dt)
+    val maxDelta = (maxDecel * dt).coerceAtLeast(0.001f)
+    val delta = (expNext - value).coerceIn(-maxDelta, maxDelta)
+    val next = value + delta
+    return if (abs(next) < 0.001f) 0f else next
+  }
+
+  /**
    * Frame-rate independent first-order exponential approach toward [target].
    * Exact analytical solution over dt: identical trajectory across 30/60/120 Hz.
    */
@@ -98,13 +134,42 @@ object PhysicsConfig {
   }
 
   /**
+   * Smooth acceleration-bounded exponential approach toward [target].
+   * Prevents instant frame-1 push-off spikes while retaining crisp mid-range responsiveness.
+   */
+  fun approachSmooth(current: Float, target: Float, rate: Float, maxAccel: Float, dt: Float): Float {
+    if (rate <= 0f || dt <= 0f) return current
+    val expNext = target + (current - target) * exp(-rate * dt)
+    val maxDelta = (maxAccel * dt).coerceAtLeast(0.001f)
+    val delta = (expNext - current).coerceIn(-maxDelta, maxDelta)
+    val next = current + delta
+    return if (abs(target - next) < 0.002f) target else next
+  }
+
+  /**
+   * Computes analog-proportional target horizontal ground speed for Walk, Run, and Sprint inputs.
+   */
+  fun targetGroundSpeedForInput(moveMag: Float, wantSprint: Boolean, speedMult: Float): Float {
+    val mag = moveMag.coerceIn(0f, 1f)
+    if (mag <= 0.08f) return 0f
+    if (wantSprint && mag > 0.25f) return SPRINT_SPEED * speedMult
+    return if (mag > 0.48f) {
+      val runT = ((mag - 0.48f) / 0.24f).coerceIn(0f, 1f)
+      RUN_SPEED * (0.80f + 0.20f * runT) * speedMult
+    } else {
+      val walkT = ((mag - 0.08f) / 0.27f).coerceIn(0f, 1f)
+      WALK_SPEED * (0.58f + 0.42f * walkT) * speedMult
+    }
+  }
+
+  /**
    * Shared zero-allocation gait kinematics matching StickmanRig stance sweep 1:1 to world velocity.
-   * Half-stride stays within the 0.84m anatomical leg reach envelope to prevent knee hyperextension.
+   * Half-stride stays comfortably inside the 0.835m anatomical leg reach envelope to prevent knee hyperextension.
    */
   fun gaitStrideHalf(speedAbs: Float): Float {
     val walkFrac = (speedAbs / WALK_SPEED).coerceIn(0f, 1f)
     val runFrac = ((speedAbs - WALK_SPEED) / (SPRINT_SPEED - WALK_SPEED)).coerceIn(0f, 1f)
-    return 0.15f + 0.20f * walkFrac + 0.12f * runFrac
+    return 0.14f + 0.22f * walkFrac + 0.08f * runFrac
   }
 
   /**
@@ -113,7 +178,7 @@ object PhysicsConfig {
    */
   fun gaitStanceDuty(speedAbs: Float): Float {
     val runFrac = ((speedAbs - WALK_SPEED) / (SPRINT_SPEED - WALK_SPEED)).coerceIn(0f, 1f)
-    return 0.57f - 0.20f * runFrac
+    return 0.62f - 0.30f * runFrac
   }
 
   /**

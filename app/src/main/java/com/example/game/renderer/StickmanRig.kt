@@ -43,6 +43,7 @@ data class StickPose(
   val footPitchL: Float = 0f,
   val footPitchR: Float = 0f,
   val clampFeetToGround: Boolean = false,
+  val allowFlightClearance: Boolean = false,
 ) {
   companion object {
     private const val TWO_PI = (2.0 * PI).toFloat()
@@ -114,6 +115,7 @@ data class StickPose(
         footPitchL = a.footPitchL + (b.footPitchL - a.footPitchL) * kl,
         footPitchR = a.footPitchR + (b.footPitchR - a.footPitchR) * kl,
         clampFeetToGround = b.clampFeetToGround,
+        allowFlightClearance = b.allowFlightClearance,
       )
     }
   }
@@ -161,6 +163,9 @@ object StickmanRig {
   private data class CachedPoseEntry(
     val pose: StickPose,
     val lastState: PlayerState? = null,
+    val transitionFromPose: StickPose? = null,
+    val transitionWeight: Float = 0f,
+    val transitionDuration: Float = 0.12f,
   )
 
   private val poseCache = HashMap<String, CachedPoseEntry>()
@@ -219,8 +224,27 @@ object StickmanRig {
     gaitPhase: Float = -1f,
     impactIntensity: Float = 0.5f,
     wallContactDir: Int = 0,
+    accelX: Float = 0f,
+    facingRight: Boolean = true,
+    isBraking: Boolean = false,
+    climbPhase: Float = Float.NaN,
   ): StickPose {
-    val target = poseForPlayer(state, t, vx, vy, weapon, progress, gaitPhase, impactIntensity, wallContactDir)
+    val target =
+      poseForPlayer(
+        state = state,
+        t = t,
+        vx = vx,
+        vy = vy,
+        weapon = weapon,
+        progress = progress,
+        gaitPhase = gaitPhase,
+        impactIntensity = impactIntensity,
+        wallContactDir = wallContactDir,
+        accelX = accelX,
+        facingRight = facingRight,
+        isBraking = isBraking,
+        climbPhase = climbPhase,
+      )
     val entry = poseCache["player"]
     if (dt <= 0.0001f && entry != null && entry.lastState == state) {
       return entry.pose
@@ -229,51 +253,77 @@ object StickmanRig {
       poseCache["player"] = CachedPoseEntry(target, state)
       return target
     }
-    val prev = entry.pose
-    val sameSpinFamily = state in flipStates && entry.lastState == state
     val effectiveDt = dt.coerceIn(0.001f, 0.05f)
+    val isSteadyGaitState = state == PlayerState.WALK || state == PlayerState.RUN || state == PlayerState.SPRINT
+    val wasSteadyGaitState = entry.lastState == PlayerState.WALK || entry.lastState == PlayerState.RUN || entry.lastState == PlayerState.SPRINT
+    val isContinuousGaitStep = isSteadyGaitState && wasSteadyGaitState
+    val sameSpinFamily = state in flipStates && entry.lastState == state
 
-    val baseSpeed =
-      when (state) {
-        PlayerState.ATTACK_1,
-        PlayerState.ATTACK_2,
-        PlayerState.ATTACK_3,
-        PlayerState.HEAVY_ATTACK,
-        PlayerState.SLIDE_ATTACK,
-        PlayerState.AIR_KICK,
-        PlayerState.ENERGY_SHOT,
-        PlayerState.THROW_GRENADE,
-        PlayerState.PARRY -> 30f
-        PlayerState.FRONT_FLIP,
-        PlayerState.BACK_FLIP,
-        PlayerState.SIDE_FLIP,
-        PlayerState.AERIAL_TWIST,
-        PlayerState.LANDING_ROLL,
-        PlayerState.DIVE_ROLL -> 34f
-        PlayerState.VAULT,
-        PlayerState.VAULT_TWO_HAND,
-        PlayerState.PRECISION_LAND,
-        PlayerState.HARD_RECOVERY,
-        PlayerState.DECEL_STOP,
-        PlayerState.PIVOT_TURN -> 24f
-        else -> 18f
+    var fromPose = entry.transitionFromPose
+    var weight = entry.transitionWeight
+    var transDur = entry.transitionDuration
+
+    if (entry.lastState != state && !isContinuousGaitStep) {
+      fromPose = entry.pose
+      weight = 1f
+      transDur =
+        when (state) {
+          PlayerState.ATTACK_1,
+          PlayerState.ATTACK_2,
+          PlayerState.ATTACK_3,
+          PlayerState.HEAVY_ATTACK,
+          PlayerState.SLIDE_ATTACK,
+          PlayerState.AIR_KICK,
+          PlayerState.ENERGY_SHOT,
+          PlayerState.THROW_GRENADE,
+          PlayerState.PARRY,
+          PlayerState.FRONT_FLIP,
+          PlayerState.BACK_FLIP,
+          PlayerState.SIDE_FLIP,
+          PlayerState.AERIAL_TWIST,
+          PlayerState.LANDING_ROLL,
+          PlayerState.DIVE_ROLL -> 0.06f
+          PlayerState.PIVOT_TURN,
+          PlayerState.DECEL_STOP,
+          PlayerState.PRECISION_LAND -> 0.11f
+          PlayerState.WALK,
+          PlayerState.RUN,
+          PlayerState.SPRINT -> 0.11f
+          PlayerState.IDLE -> 0.14f
+          else -> 0.10f
+        }
+    } else if (weight > 0f) {
+      weight = (weight - effectiveDt / transDur.coerceAtLeast(0.04f)).coerceAtLeast(0f)
+    }
+
+    val resultPose =
+      if (weight > 0.01f && fromPose != null && !sameSpinFamily) {
+        val blendAlpha = 1f - smootherstep(weight)
+        StickPose.lerpLayered(
+          a = fromPose,
+          b = target,
+          pelvisAlpha = blendAlpha,
+          spineAlpha = blendAlpha,
+          armAlpha = (blendAlpha * 1.12f).coerceAtMost(1f),
+          legAlpha = blendAlpha,
+          rotAlpha = blendAlpha,
+          preserveContinuousRot = false,
+        )
+      } else {
+        weight = 0f
+        fromPose = null
+        target
       }
 
-    fun alphaFor(mult: Float): Float = (1f - exp(-baseSpeed * mult * effectiveDt)).coerceIn(0.08f, 1f)
-
-    val blended =
-      StickPose.lerpLayered(
-        a = prev,
-        b = target,
-        pelvisAlpha = alphaFor(1.05f),
-        spineAlpha = alphaFor(0.95f),
-        armAlpha = alphaFor(1.28f),
-        legAlpha = alphaFor(1.12f),
-        rotAlpha = if (sameSpinFamily) 1f else alphaFor(1.25f),
-        preserveContinuousRot = sameSpinFamily,
+    poseCache["player"] =
+      CachedPoseEntry(
+        pose = resultPose,
+        lastState = state,
+        transitionFromPose = fromPose,
+        transitionWeight = weight,
+        transitionDuration = transDur,
       )
-    poseCache["player"] = CachedPoseEntry(blended, state)
-    return blended
+    return resultPose
   }
 
   fun blendedPoseForEnemy(e: Enemy, dt: Float = 1f / 60f): StickPose {
@@ -311,6 +361,8 @@ object StickmanRig {
     vx: Float,
     weapon: WeaponType,
     gaitPhase: Float,
+    accelX: Float = 0f,
+    isBraking: Boolean = false,
   ): StickPose {
     val speedAbs = abs(vx)
     val defaultSpeed =
@@ -319,7 +371,7 @@ object StickmanRig {
         PlayerState.RUN -> PhysicsConfig.RUN_SPEED
         else -> PhysicsConfig.WALK_SPEED
       }
-    val effectiveSpeed = if (speedAbs > 0.12f) speedAbs else defaultSpeed
+    val effectiveSpeed = if (speedAbs > 0.05f) speedAbs else defaultSpeed
     val walkFrac = (effectiveSpeed / PhysicsConfig.WALK_SPEED).coerceIn(0f, 1f)
     val runFrac = ((effectiveSpeed - PhysicsConfig.WALK_SPEED) / (PhysicsConfig.SPRINT_SPEED - PhysicsConfig.WALK_SPEED)).coerceIn(0f, 1f)
     val speedNorm = (effectiveSpeed / PhysicsConfig.SPRINT_SPEED).coerceIn(0f, 1.15f)
@@ -331,18 +383,28 @@ object StickmanRig {
         (effectiveSpeed * t / cycleLen) * TWO_PI
       }
 
-    // Distinct biomechanical posture across Walk (upright), Run (athletic lean), and Sprint (aggressive drive)
-    val lean = 0.05f + 0.08f * walkFrac + 0.27f * runFrac
-    val upperSpine = 0.02f + 0.03f * walkFrac + 0.11f * runFrac
-    val bounceAmp = 0.010f + 0.015f * walkFrac + 0.037f * runFrac
-    val hipMinY = 0.835f - 0.050f * walkFrac - 0.070f * runFrac
-    val hipBaseY = hipMinY + absSin(phase) * bounceAmp
-    val hipFwdX = 0.015f + 0.025f * walkFrac + 0.045f * runFrac
-
     // Exact shared stance sweep & duty cycle matching GameEngine's gaitPhase progression (zero foot slip)
     val strideHalf = PhysicsConfig.gaitStrideHalf(effectiveSpeed)
     val stanceDuty = PhysicsConfig.gaitStanceDuty(effectiveSpeed)
-    val liftHeight = 0.035f + 0.085f * walkFrac + 0.19f * runFrac
+    val liftHeight = 0.040f + 0.075f * walkFrac + 0.165f * runFrac
+
+    // Walk uses inverted-pendulum vaulting (peak at mid-stance); Run/Sprint uses spring-mass compression (lowest at mid-stance, peak in flight)
+    val walkWave = absSin(phase)
+    val flightPeakU = (stanceDuty + 0.5f) * 0.5f
+    val runWave = 0.5f * (1f + cos(2f * (phase - flightPeakU * TWO_PI)))
+    val pelvisWave = walkWave * (1f - runFrac) + runWave * runFrac
+
+    val moveSign = if (vx >= 0f) 1f else -1f
+    val signedForwardAccel = ((accelX * moveSign) / 26f).coerceIn(-0.45f, 0.35f)
+    val brakingShift = if (isBraking) -0.10f else 0f
+    val lean = (0.05f + 0.07f * walkFrac + 0.28f * runFrac + signedForwardAccel * 0.06f + brakingShift).coerceIn(-0.18f, 0.48f)
+    val upperSpine = 0.02f + 0.03f * walkFrac + 0.11f * runFrac
+    val bounceAmp = 0.018f + 0.024f * runFrac
+    val hipMinY = 0.755f - 0.065f * runFrac
+    val hipBaseY = hipMinY + pelvisWave * bounceAmp
+    val hipFwdX = 0.012f + 0.018f * walkFrac + 0.040f * runFrac
+
+    val toeStart = if (stanceDuty > 0.50f) 0.50f / stanceDuty else 0.74f
 
     fun footTrajectory(legPhase: Float): Triple<Float, Float, Float> {
       val u = (((legPhase / TWO_PI) % 1f) + 1f) % 1f
@@ -351,8 +413,8 @@ object StickmanRig {
         val st = u / stanceDuty
         val fx = hipFwdX + strideHalf * (1f - 2f * st)
         val heelStrike = if (st < 0.14f) (1f - st / 0.14f) * (0.20f + 0.16f * walkFrac) else 0f
-        val toePush = if (st > 0.74f) ((st - 0.74f) / 0.26f) * (0.32f + 0.22f * speedNorm) else 0f
-        val fy = FOOT_SOLE_CLEARANCE + toePush * 0.035f
+        val toePush = if (st > toeStart) ((st - toeStart) / (1f - toeStart)) * (0.28f + 0.24f * speedNorm) else 0f
+        val fy = FOOT_SOLE_CLEARANCE + toePush * 0.032f
         val fPitch = heelStrike - toePush
         Triple(fx, fy, fPitch)
       } else {
@@ -365,12 +427,22 @@ object StickmanRig {
       }
     }
 
+    val pelvisTilt = sin(phase) * (0.032f * walkFrac + 0.042f * runFrac)
+    val twistYaw = sin(phase) * (0.08f * walkFrac + 0.19f * runFrac)
+    val hipSocketSpan = 0.036f * (1f - abs(twistYaw) * 0.55f)
+    val hipSocketLX = hipFwdX - cos(pelvisTilt) * hipSocketSpan
+    val hipSocketLY = hipBaseY + sin(pelvisTilt) * hipSocketSpan
+    val hipSocketRX = hipFwdX + cos(pelvisTilt) * hipSocketSpan
+    val hipSocketRY = hipBaseY - sin(pelvisTilt) * hipSocketSpan
+
     val fL = footTrajectory(phase)
     val fR = footTrajectory(phase + PI_F)
-    val legL = solveLegAnglesForFoot(hipFwdX, hipBaseY, fL.first, fL.second)
-    val legR = solveLegAnglesForFoot(hipFwdX, hipBaseY, fR.first, fR.second)
+    val legRawL = solveLegAnglesForFoot(hipSocketLX, hipSocketLY, fL.first, fL.second)
+    val legRawR = solveLegAnglesForFoot(hipSocketRX, hipSocketRY, fR.first, fR.second)
+    val hipL = legRawL.first - pelvisTilt * 0.25f
+    val hipR = legRawR.first + pelvisTilt * 0.25f
 
-    val armSwingAmp = 0.48f * walkFrac + 0.58f * runFrac
+    val armSwingAmp = 0.42f * walkFrac + 0.62f * runFrac
     val armSwing = sin(phase) * armSwingAmp
     val armCos = cos(phase)
     val weaponArmOffset =
@@ -382,33 +454,34 @@ object StickmanRig {
         WeaponType.UNARMED -> 0f
       }
     // Walk has looser relaxed elbows; Run/Sprint bends elbows sharply for athletic arm pump
-    val baseElbowL = 0.62f + 0.56f * runFrac
+    val baseElbowL = 0.44f + 0.72f * runFrac
     val baseElbowR =
       when (weapon) {
-        WeaponType.COMBAT_SWORD -> 0.72f + 0.22f * runFrac
-        WeaponType.LONG_STAFF -> 0.85f + 0.18f * runFrac
-        else -> 0.64f + 0.54f * runFrac
+        WeaponType.COMBAT_SWORD -> 0.68f + 0.26f * runFrac
+        WeaponType.LONG_STAFF -> 0.82f + 0.20f * runFrac
+        else -> 0.46f + 0.70f * runFrac
       }
 
     return StickPose(
       hipX = hipFwdX,
       hipY = hipBaseY,
-      pelvisTilt = sin(phase) * (0.035f * walkFrac + 0.045f * runFrac),
+      pelvisTilt = pelvisTilt,
       torsoLean = lean,
       upperSpineBend = upperSpine,
-      headTilt = -lean * 0.58f,
-      twistYaw = sin(phase) * (0.08f * walkFrac + 0.20f * runFrac),
-      shoulderL = armSwing * 0.86f,
-      elbowL = (baseElbowL - armCos * (0.14f + 0.14f * runFrac)).coerceIn(0.32f, 1.85f),
-      shoulderR = (-armSwing * 0.82f) * (if (weapon == WeaponType.LONG_STAFF) 0.35f else 1f) + weaponArmOffset,
-      elbowR = (baseElbowR + armCos * (0.14f + 0.12f * runFrac)).coerceIn(0.32f, 1.85f),
-      hipL = legL.first,
-      kneeL = legL.second,
-      hipR = legR.first,
-      kneeR = legR.second,
+      headTilt = -lean * 0.62f,
+      twistYaw = twistYaw,
+      shoulderL = armSwing * 0.88f,
+      elbowL = (baseElbowL - armCos * (0.12f + 0.16f * runFrac)).coerceIn(0.28f, 1.85f),
+      shoulderR = (-armSwing * 0.84f) * (if (weapon == WeaponType.LONG_STAFF) 0.35f else 1f) + weaponArmOffset,
+      elbowR = (baseElbowR + armCos * (0.12f + 0.14f * runFrac)).coerceIn(0.28f, 1.85f),
+      hipL = hipL,
+      kneeL = legRawL.second,
+      hipR = hipR,
+      kneeR = legRawR.second,
       footPitchL = fL.third,
       footPitchR = fR.third,
       clampFeetToGround = true,
+      allowFlightClearance = true,
     )
   }
 
@@ -422,6 +495,10 @@ object StickmanRig {
     gaitPhase: Float = -1f,
     impactIntensity: Float = 0.5f,
     wallContactDir: Int = 0,
+    accelX: Float = 0f,
+    facingRight: Boolean = true,
+    isBraking: Boolean = false,
+    climbPhase: Float = Float.NaN,
   ): StickPose {
     fun normP(defaultDuration: Float): Float =
       if (progress >= 0f) progress.coerceIn(0f, 1f) else (t / defaultDuration).coerceIn(0f, 1f)
@@ -472,54 +549,74 @@ object StickmanRig {
       }
 
       PlayerState.WALK, PlayerState.RUN, PlayerState.SPRINT ->
-        computeLocomotionPose(state, t, vx, weapon, gaitPhase)
+        computeLocomotionPose(state, t, vx, weapon, gaitPhase, accelX, isBraking)
 
       PlayerState.DECEL_STOP -> {
-        val p = normP(0.16f)
+        val p = normP(0.24f)
         val recover = smoothstep(p)
-        val hipY = 0.75f + recover * 0.09f
-        val legL = solveLegAnglesForFoot(-0.05f * (1f - recover), hipY, 0.34f - recover * 0.14f, FOOT_SOLE_CLEARANCE)
-        val legR = solveLegAnglesForFoot(-0.05f * (1f - recover), hipY, -0.32f + recover * 0.14f, FOOT_SOLE_CLEARANCE)
+        val speedFactor = (abs(vx) / PhysicsConfig.SPRINT_SPEED).coerceIn(0.25f, 1.0f)
+        val hipX = -0.045f * (1f - recover) * speedFactor
+        val hipY = 0.73f + recover * 0.11f
+        val pelvisTilt = -0.04f * (1f - recover)
+        val hipSocketLX = hipX - cos(pelvisTilt) * 0.036f
+        val hipSocketLY = hipY + sin(pelvisTilt) * 0.036f
+        val hipSocketRX = hipX + cos(pelvisTilt) * 0.036f
+        val hipSocketRY = hipY - sin(pelvisTilt) * 0.036f
+        val legRawL = solveLegAnglesForFoot(hipSocketLX, hipSocketLY, 0.32f - recover * 0.12f, FOOT_SOLE_CLEARANCE)
+        val legRawR = solveLegAnglesForFoot(hipSocketRX, hipSocketRY, -0.30f + recover * 0.12f, FOOT_SOLE_CLEARANCE)
         StickPose(
-          hipX = -0.05f * (1f - recover),
+          hipX = hipX,
           hipY = hipY,
-          torsoLean = -0.20f * (1f - recover * 0.80f),
+          pelvisTilt = pelvisTilt,
+          torsoLean = -0.18f * (1f - recover * 0.82f),
           upperSpineBend = 0.10f * (1f - recover * 0.6f),
-          headTilt = 0.12f * (1f - recover * 0.6f),
-          shoulderL = -0.46f + recover * 0.65f,
-          elbowL = 0.92f,
-          shoulderR = 0.52f - recover * 0.60f,
+          headTilt = 0.11f * (1f - recover * 0.6f),
+          shoulderL = -0.42f + recover * 0.62f,
+          elbowL = 0.90f,
+          shoulderR = 0.48f - recover * 0.56f,
           elbowR = 0.82f,
-          hipL = legL.first,
-          kneeL = legL.second,
-          hipR = legR.first,
-          kneeR = legR.second,
-          footPitchL = 0.20f * (1f - recover),
+          hipL = legRawL.first - pelvisTilt * 0.25f,
+          kneeL = legRawL.second,
+          hipR = legRawR.first + pelvisTilt * 0.25f,
+          kneeR = legRawR.second,
+          footPitchL = 0.18f * (1f - recover),
           footPitchR = 0f,
           clampFeetToGround = true,
         )
       }
 
       PlayerState.PIVOT_TURN -> {
-        val p = normP(0.16f)
-        val hipY = 0.75f
-        val legL = solveLegAnglesForFoot(-0.03f, hipY, 0.28f, FOOT_SOLE_CLEARANCE)
-        val legR = solveLegAnglesForFoot(-0.03f, hipY, -0.26f, FOOT_SOLE_CLEARANCE)
+        val p = normP(0.24f)
+        val dir = if (facingRight) 1f else -1f
+        val signedLocalVx = vx * dir
+        val skidFrac = ((-signedLocalVx) / PhysicsConfig.SPRINT_SPEED).coerceIn(0f, 1f)
+        val turnCurve = smoothstep(p)
+        val hipX = -0.04f * (1f - turnCurve)
+        val hipY = 0.72f + turnCurve * 0.05f
+        val twist = -0.78f * (1f - turnCurve) + 0.32f * turnCurve
+        val hipSocketSpan = 0.036f * (1f - abs(twist) * 0.55f)
+        val hipSocketLX = hipX - hipSocketSpan
+        val hipSocketRX = hipX + hipSocketSpan
+        val leadFootX = if (signedLocalVx < -0.15f) 0.28f - turnCurve * 0.06f else 0.24f
+        val trailFootX = if (signedLocalVx < -0.15f) -0.26f + turnCurve * 0.04f else -0.22f
+        val legRawL = solveLegAnglesForFoot(hipSocketLX, hipY, leadFootX, FOOT_SOLE_CLEARANCE)
+        val legRawR = solveLegAnglesForFoot(hipSocketRX, hipY, trailFootX, FOOT_SOLE_CLEARANCE)
         StickPose(
-          hipX = -0.03f,
+          hipX = hipX,
           hipY = hipY,
-          torsoLean = 0.22f,
-          upperSpineBend = 0.12f,
-          headTilt = -0.12f,
-          twistYaw = sin(p * PI_F) * 0.84f,
-          shoulderL = 0.78f,
-          elbowL = 0.94f,
-          shoulderR = -0.68f,
-          elbowR = 0.82f,
-          hipL = legL.first,
-          kneeL = legL.second,
-          hipR = legR.first,
-          kneeR = legR.second,
+          torsoLean = -0.10f * skidFrac + 0.24f * turnCurve,
+          upperSpineBend = 0.11f,
+          headTilt = -0.10f * turnCurve,
+          twistYaw = twist,
+          shoulderL = 0.72f * turnCurve - 0.35f * (1f - turnCurve),
+          elbowL = 0.96f,
+          shoulderR = -0.62f * turnCurve + 0.40f * (1f - turnCurve),
+          elbowR = 0.86f,
+          hipL = legRawL.first,
+          kneeL = legRawL.second,
+          hipR = legRawR.first,
+          kneeR = legRawR.second,
+          footPitchL = 0.12f * skidFrac,
           clampFeetToGround = true,
         )
       }
@@ -589,15 +686,16 @@ object StickmanRig {
 
       PlayerState.FALLING, PlayerState.DROP_DOWN -> {
         val fallStretch = ((-vy) / 16f).coerceIn(0f, 1f)
+        val armSpread = smoothstep(fallStretch * 2.2f)
         StickPose(
           hipY = 0.90f - fallStretch * 0.04f,
           torsoLean = -0.02f + fallStretch * 0.16f,
           upperSpineBend = 0.04f + fallStretch * 0.06f,
           headTilt = 0.12f - fallStretch * 0.12f,
-          shoulderL = 1.42f + sin(t * 7f) * 0.10f + fallStretch * 0.22f,
+          shoulderL = 1.42f + sin(t * 7f) * 0.10f * armSpread + fallStretch * 0.22f,
           elbowL = 0.46f + fallStretch * 0.18f,
-          shoulderR = 1.15f - sin(t * 7f) * 0.10f + fallStretch * 0.20f,
-          elbowR = 0.46f + fallStretch * 0.18f,
+          shoulderR = -0.12f + armSpread * 1.24f - sin(t * 7f) * 0.10f * armSpread + fallStretch * 0.20f,
+          elbowR = 0.70f - armSpread * 0.24f + fallStretch * 0.18f,
           hipL = 0.38f + fallStretch * 0.20f,
           kneeL = -0.56f - fallStretch * 0.36f,
           hipR = -0.24f + fallStretch * 0.18f,
@@ -871,9 +969,11 @@ object StickmanRig {
       }
 
       PlayerState.CLIMBING -> {
-        val s = sin(t * 9.5f)
+        val phase = if (!climbPhase.isNaN()) climbPhase else t * 9.5f
+        val s = sin(phase)
+        val c = cos(phase)
         StickPose(
-          hipY = 0.88f,
+          hipY = 0.88f + abs(c) * 0.025f,
           torsoLean = 0.10f,
           upperSpineBend = 0.05f,
           headTilt = -0.15f,
@@ -967,7 +1067,7 @@ object StickmanRig {
         val p = normP(0.34f)
         val arch = sin(p * PI_F)
         StickPose(
-          hipY = 0.92f + arch * 0.08f,
+          hipY = 0.92f + arch * 0.10f,
           torsoLean = 0.52f + arch * 0.36f,
           upperSpineBend = 0.16f,
           headTilt = -0.24f,
@@ -976,10 +1076,10 @@ object StickmanRig {
           elbowL = 0.24f,
           shoulderR = -0.45f + p * 0.40f,
           elbowR = 0.58f,
-          hipL = 1.12f - p * 0.35f,
-          kneeL = -1.35f + p * 0.45f,
-          hipR = -0.62f + p * 0.85f,
-          kneeR = -0.78f,
+          hipL = 1.12f - p * 0.28f + arch * 0.18f,
+          kneeL = -1.35f + p * 0.38f - arch * 0.24f,
+          hipR = -0.42f + p * 0.72f + arch * 0.26f,
+          kneeR = -0.82f - arch * 0.48f,
         )
       }
 
@@ -1716,7 +1816,7 @@ object StickmanRig {
       if (pose.hipY >= 0.50f) {
         if (lowestAnkleY < FOOT_SOLE_CLEARANCE) {
           verticalGroundShift = (FOOT_SOLE_CLEARANCE - lowestAnkleY).coerceAtMost(0.10f)
-        } else if (lowestAnkleY > FOOT_SOLE_CLEARANCE + 0.025f) {
+        } else if (!pose.allowFlightClearance && lowestAnkleY > FOOT_SOLE_CLEARANCE + 0.025f) {
           verticalGroundShift = -(lowestAnkleY - FOOT_SOLE_CLEARANCE).coerceAtMost(0.08f)
         }
       }
@@ -2022,7 +2122,7 @@ object StickmanRig {
       if (pose.hipY >= 0.50f) {
         if (lowestAnkleY < FOOT_SOLE_CLEARANCE) {
           verticalGroundShift = (FOOT_SOLE_CLEARANCE - lowestAnkleY).coerceAtMost(0.10f)
-        } else if (lowestAnkleY > FOOT_SOLE_CLEARANCE + 0.025f) {
+        } else if (!pose.allowFlightClearance && lowestAnkleY > FOOT_SOLE_CLEARANCE + 0.025f) {
           verticalGroundShift = -(lowestAnkleY - FOOT_SOLE_CLEARANCE).coerceAtMost(0.08f)
         }
       }

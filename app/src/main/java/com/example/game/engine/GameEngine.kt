@@ -233,15 +233,31 @@ class GameEngine(
   var prevGaitPhase = 0f
     private set
   fun interpGaitPhase(alpha: Float): Float = prevGaitPhase + (gaitPhase - prevGaitPhase) * alpha
+  var ladderClimbPhase = 0f
+    private set
+  private var prevLadderClimbPhase = 0f
+  fun interpClimbPhase(alpha: Float): Float =
+    prevLadderClimbPhase + (ladderClimbPhase - prevLadderClimbPhase) * alpha
+  var locomotionAccelX = 0f
+    private set
+  var isGroundBraking = false
+    private set
+  private var sprintLatched = false
+  private var sprintExhausted = false
   var landingImpactIntensity = 0.45f
   var grounded = false
+  var groundPlatformId: String? = null
   var coyoteTimer = 0f
   var wallContactDir = 0
+  private var ceilingContact = false
   private var wallCoyoteTimer = 0f
   private var lastWallContactDir = 0
   var airJumpsUsed = 0
   var footstepTimer = 0f
   var ladderStepTimer = 0f
+  var ladderRegrabCooldown = 0f
+  var ledgeGrabCooldown = 0f
+  private var activeVaultObstacleId: String? = null
   var trailTimer = 0f
   var invulnTimer = 0f
   var parryWindowTimer = 0f
@@ -418,10 +434,21 @@ class GameEngine(
     stateDuration = 0f
     gaitPhase = 0f
     prevGaitPhase = 0f
+    ladderClimbPhase = 0f
+    prevLadderClimbPhase = 0f
+    ladderRegrabCooldown = 0f
+    ledgeGrabCooldown = 0f
+    activeVaultObstacleId = null
+    locomotionAccelX = 0f
+    isGroundBraking = false
+    sprintLatched = false
+    sprintExhausted = false
     landingImpactIntensity = 0.45f
     grounded = false
+    groundPlatformId = null
     coyoteTimer = 0f
     wallContactDir = 0
+    ceilingContact = false
     wallCoyoteTimer = 0f
     lastWallContactDir = 0
     airJumpsUsed = 0
@@ -473,6 +500,7 @@ class GameEngine(
       py = spawnFloor.top
       prevPy = py
       grounded = true
+      groundPlatformId = spawnFloor.id
     }
     camera.snapTo(
       px = px,
@@ -594,8 +622,10 @@ class GameEngine(
     prevPx = px
     prevPy = py
     prevGaitPhase = gaitPhase
+    prevLadderClimbPhase = ladderClimbPhase
 
     // Update moving platforms cleanly and carry grounded riders by exact delta
+    val playerFootHalfW = (PhysicsConfig.PLAYER_HALF_WIDTH - 0.02f).coerceAtLeast(0.14f)
     for (i in platforms.indices) {
       val p = platforms[i]
       if (p.kind == PlatformKind.CRANE_MOVING) {
@@ -603,11 +633,32 @@ class GameEngine(
         val ny = p.baseY + cos(worldTime * p.moveSpeed * 0.8f) * p.moveAmpY
         val dx = nx - p.x
         val dy = ny - p.y
-        if (grounded && px in (p.x - 0.32f)..(p.x + p.width + 0.32f) && abs(py - p.top) < 0.14f) {
-          px += dx
+        val onCraneSurface =
+          grounded &&
+            px + playerFootHalfW > p.left &&
+            px - playerFootHalfW < p.right &&
+            abs(py - p.top) < 0.09f
+        var otherPlatformSupportsPlayer = false
+        if (onCraneSurface && groundPlatformId != null && groundPlatformId != p.id) {
+          for (j in platforms.indices) {
+            val q = platforms[j]
+            if (q.id == groundPlatformId &&
+              px + playerFootHalfW > q.left &&
+              px - playerFootHalfW < q.right &&
+              abs(py - q.top) <= 0.12f
+            ) {
+              otherPlatformSupportsPlayer = true
+              break
+            }
+          }
+        }
+        val ridingCrane = onCraneSurface && (groundPlatformId == p.id || !otherPlatformSupportsPlayer)
+        if (ridingCrane) {
+          px = (px + dx).coerceIn(minX, maxX)
           py += dy
         }
-        for (e in enemies) {
+        for (ei in enemies.indices) {
+          val e = enemies[ei]
           if (e.aiState != EnemyAIState.DEFEATED && e.grounded &&
             e.x in (p.x - 0.2f)..(p.x + p.width + 0.2f) && abs(e.y - p.top) < 0.14f
           ) {
@@ -626,6 +677,8 @@ class GameEngine(
     if (parryWindowTimer > 0f) parryWindowTimer = (parryWindowTimer - dt).coerceAtLeast(0f)
     if (comboWindowTimer > 0f) comboWindowTimer = (comboWindowTimer - dt).coerceAtLeast(0f)
     if (dropThroughTimer > 0f) dropThroughTimer = (dropThroughTimer - dt).coerceAtLeast(0f)
+    if (ladderRegrabCooldown > 0f) ladderRegrabCooldown = (ladderRegrabCooldown - dt).coerceAtLeast(0f)
+    if (ledgeGrabCooldown > 0f) ledgeGrabCooldown = (ledgeGrabCooldown - dt).coerceAtLeast(0f)
     if (comboResetTimer > 0f) {
       comboResetTimer -= dt
       if (comboResetTimer <= 0f) comboCount = 0
@@ -663,12 +716,14 @@ class GameEngine(
             maxX = maxX,
             platforms = platforms,
             obstacles = obstacles,
+            wasGrounded = grounded,
           )
         px = res.x
         py = res.y
         vx = res.vx
         vy = res.vy
         grounded = res.grounded
+        groundPlatformId = res.groundPlatformId
       }
     }
 
@@ -681,6 +736,10 @@ class GameEngine(
     if (newState !in ATTACK_STATES && playerState in ATTACK_STATES) {
       activePlayerAttack = null
     }
+    if (newState != PlayerState.VAULT && newState != PlayerState.VAULT_TWO_HAND) {
+      activeVaultObstacleId = null
+    }
+    ceilingContact = false
     playerState = newState
     stateDuration = duration.coerceAtLeast(0f)
     stateTimer = stateDuration
@@ -736,14 +795,25 @@ class GameEngine(
     )
   }
 
+  private fun groundStateForSpeed(speedAbs: Float, holdingSprint: Boolean): PlayerState =
+    when {
+      speedAbs > PhysicsConfig.SPRINT_STATE_SPEED_THRESHOLD ||
+        (holdingSprint && speedAbs > PhysicsConfig.RUN_SPEED * 0.92f) -> PlayerState.SPRINT
+      speedAbs > PhysicsConfig.RUN_STATE_SPEED_THRESHOLD -> PlayerState.RUN
+      speedAbs > PhysicsConfig.IDLE_STOP_SPEED_THRESHOLD -> PlayerState.WALK
+      else -> PlayerState.IDLE
+    }
+
   private fun updatePlayer(dt: Float) {
     animTime += dt
     val upg = saveData.upgrades
     val diff = saveData.settings.difficulty
     val sens = saveData.settings.controlSensitivity
+    val prevVxForAccel = vx
+    isGroundBraking = false
 
     val regenRate = if (playerState == PlayerState.BLOCK) 8f else 24f * diff.playerRecoveryMult
-    if (playerState !in STAMINA_NO_REGEN_STATES) {
+    if (playerState !in STAMINA_NO_REGEN_STATES && !sprintLatched) {
       stamina = (stamina + regenRate * dt).coerceAtMost(maxStamina)
     }
 
@@ -812,14 +882,22 @@ class GameEngine(
     if (playerState == PlayerState.LEDGE_GRAB) {
       vx = 0f
       vy = 0f
+      coyoteTimer = 0f
       if (input.jumpBufferedTimer > 0f || combatBuffer.consume(BufferedAction.PARKOUR) || input.interactPressed || input.isClimbUpHeld()) {
         input.jumpBufferedTimer = 0f
-        enterPlayerState(PlayerState.LEDGE_CLIMB, duration = 0.28f)
-        parkourScore += 60
-        score += 60
-        sound.play(SfxType.VAULT)
-        addCallout(px, py + 2.0f, "CLIMB +60", 0xFF22D3EE)
+        if (CollisionSystem.hasClearBodyBox(ledgeTargetX, ledgeTargetY, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_LOW_HEIGHT, platforms, obstacles)) {
+          enterPlayerState(PlayerState.LEDGE_CLIMB, duration = 0.28f)
+          parkourScore += 60
+          score += 60
+          sound.play(SfxType.VAULT)
+          addCallout(px, py + 2.0f, "CLIMB +60", 0xFF22D3EE)
+        } else {
+          ledgeGrabCooldown = 0.28f
+          enterPlayerState(PlayerState.FALLING, duration = 0f)
+          vy = -1.5f
+        }
       } else if (input.isCrouchOrDown()) {
+        ledgeGrabCooldown = 0.30f
         enterPlayerState(PlayerState.FALLING, duration = 0f)
         vy = -2f
       }
@@ -828,6 +906,9 @@ class GameEngine(
 
     if (playerState == PlayerState.LEDGE_CLIMB) {
       stateTimer -= dt
+      vx = 0f
+      vy = 0f
+      coyoteTimer = 0f
       val k = minOf(1f, dt * 14f)
       px += (ledgeTargetX - px) * k
       py += (ledgeTargetY - py) * k
@@ -836,8 +917,10 @@ class GameEngine(
         py = ledgeTargetY
         vy = 0f
         grounded = true
+        val footHalfW = (PhysicsConfig.PLAYER_HALF_WIDTH - 0.02f).coerceAtLeast(0.14f)
+        groundPlatformId = CollisionSystem.findHighestSupportPlatform(px, py, footHalfW, platforms)?.id
         if (isOverheadBlocked()) {
-          enterPlayerState(PlayerState.CROUCH, duration = 0f)
+          enterPlayerState(if (abs(moveDir) > 0.1f) PlayerState.CRAWL else PlayerState.CROUCH, duration = 0f)
         } else {
           landingImpactIntensity = 0.25f
           enterPlayerState(PlayerState.PRECISION_LAND, duration = 0.14f)
@@ -846,53 +929,210 @@ class GameEngine(
       return
     }
 
-    val ladder = findOverlappingLadder()
     if (playerState == PlayerState.CLIMBING) {
-      if (ladder == null) {
+      val activeLadder = findOverlappingLadder()
+      if (activeLadder == null) {
+        grounded = false
+        groundPlatformId = null
+        ladderRegrabCooldown = 0.18f
         enterPlayerState(PlayerState.FALLING, duration = 0f)
-      } else {
-        px += ((ladder.x + ladder.width * 0.5f) - px) * minOf(1f, dt * 12f)
-        vx = 0f
-        val climbDir =
-          when {
-            input.joystickY < -0.35f || input.jumpHeld -> 1f
-            input.isCrouchOrDown() -> -1f
-            else -> 0f
-          }
-        vy = climbDir * 4.6f
-        py = (py + vy * dt).coerceIn(ladder.bottom, ladder.top + 0.05f)
-        if (abs(vy) > 0.5f) {
-          ladderStepTimer -= dt
-          if (ladderStepTimer <= 0f) {
-            sound.play(SfxType.LADDER_STEP)
-            ladderStepTimer = 0.24f
+        return
+      }
+      val footHalfW = (PhysicsConfig.PLAYER_HALF_WIDTH - 0.02f).coerceAtLeast(0.14f)
+      val ladderCenter = activeLadder.x + activeLadder.width * 0.5f
+      val targetPx = (px + (ladderCenter - px) * minOf(1f, dt * PhysicsConfig.LADDER_CENTER_SNAP_RATE)).coerceIn(minX, maxX)
+      if (CollisionSystem.hasClearBodyBox(targetPx, py, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles)) {
+        px = targetPx
+      }
+      vx = 0f
+
+      val climbUp = input.joystickY < -0.35f || input.jumpHeld
+      val climbDown = input.isCrouchOrDown()
+      val climbDir =
+        when {
+          climbUp && !climbDown -> 1f
+          climbDown && !climbUp -> -1f
+          else -> 0f
+        }
+      vy =
+        when {
+          climbDir > 0f -> PhysicsConfig.LADDER_CLIMB_SPEED
+          climbDir < 0f -> -PhysicsConfig.LADDER_DESCEND_SPEED
+          else -> 0f
+        }
+
+      var nextPy = (py + vy * dt).coerceIn(activeLadder.bottom, activeLadder.top)
+      if (climbDir > 0f &&
+        !CollisionSystem.hasClearBodyBox(px, nextPy, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles)
+      ) {
+        nextPy = py
+        vy = 0f
+      }
+      val actualDy = nextPy - py
+      py = nextPy
+      if (abs(actualDy) > 0.0001f) {
+        ladderClimbPhase += (actualDy / PhysicsConfig.LADDER_CYCLE_LENGTH_METERS) * (2f * PI).toFloat()
+        ladderStepTimer -= dt
+        if (ladderStepTimer <= 0f) {
+          sound.play(SfxType.LADDER_STEP)
+          ladderStepTimer = 0.22f
+        }
+      }
+
+      // 1. Clean Top Transition: land squarely on top platform if one supports ladder top (no mid-air float)
+      if (climbDir > 0f && py >= activeLadder.top - 0.02f) {
+        val topPlat =
+          CollisionSystem.findHighestSupportPlatform(px, activeLadder.top, footHalfW, platforms, toleranceUp = 0.18f, toleranceDown = 0.18f)
+            ?: CollisionSystem.findHighestSupportPlatform(
+              ladderCenter,
+              activeLadder.top,
+              activeLadder.width * 0.5f + 0.35f,
+              platforms,
+              toleranceUp = 0.18f,
+              toleranceDown = 0.18f,
+            )
+        if (topPlat != null && abs(topPlat.top - activeLadder.top) <= 0.18f) {
+          val minSafeX = minOf(topPlat.left + footHalfW + 0.03f, topPlat.x + topPlat.width * 0.5f)
+          val maxSafeX = maxOf(topPlat.right - footHalfW - 0.03f, topPlat.x + topPlat.width * 0.5f)
+          val minInsideX = minOf(topPlat.left + 0.06f, topPlat.x + topPlat.width * 0.5f)
+          val maxInsideX = maxOf(topPlat.right - 0.06f, topPlat.x + topPlat.width * 0.5f)
+          val stepX =
+            if (px + footHalfW > topPlat.left + 0.03f && px - footHalfW < topPlat.right - 0.03f) {
+              px.coerceIn(minInsideX, maxInsideX)
+            } else {
+              px.coerceIn(minSafeX, maxSafeX)
+            }
+          if (CollisionSystem.hasClearBodyBox(stepX, topPlat.top, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles)) {
+            px = stepX
+            py = topPlat.top
+            vy = 0f
+            grounded = true
+            groundPlatformId = topPlat.id
+            ladderRegrabCooldown = 0.24f
+            enterPlayerState(PlayerState.IDLE, duration = 0f)
+            return
+          } else if (CollisionSystem.hasClearBodyBox(stepX, topPlat.top, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_LOW_HEIGHT, platforms, obstacles)) {
+            px = stepX
+            py = topPlat.top
+            vy = 0f
+            grounded = true
+            groundPlatformId = topPlat.id
+            ladderRegrabCooldown = 0.24f
+            enterPlayerState(PlayerState.CROUCH, duration = 0f)
+            return
           }
         }
-        if (py >= ladder.top - 0.02f && climbDir > 0f) {
-          py = ladder.top + 0.06f
+        // Open-top freestanding ladder: hold top rung safely without fake grounded state
+        py = activeLadder.top
+        vy = 0f
+        grounded = false
+      }
+
+      // 2. Clean Bottom Exit: land grounded on floor if supported, else drop cleanly
+      if (climbDir < 0f && py <= activeLadder.bottom + 0.04f) {
+        val floorPlat = CollisionSystem.findHighestSupportPlatform(px, activeLadder.bottom, footHalfW, platforms, toleranceUp = 0.12f, toleranceDown = 0.12f)
+        ladderRegrabCooldown = 0.24f
+        if (floorPlat != null) {
+          py = floorPlat.top
           vy = 0f
           grounded = true
-          enterPlayerState(PlayerState.IDLE, duration = 0f)
-        } else if (py <= ladder.bottom + 0.05f && climbDir < 0f) {
+          groundPlatformId = floorPlat.id
+          enterPlayerState(if (abs(moveDir) > 0.15f) PlayerState.WALK else PlayerState.IDLE, duration = 0f)
+        } else {
+          py = activeLadder.bottom
+          vy = 0f
+          grounded = false
+          groundPlatformId = null
           enterPlayerState(PlayerState.FALLING, duration = 0f)
-        } else if (combatBuffer.consume(BufferedAction.PARKOUR) || (abs(moveDir) > 0.65f && input.jumpBufferedTimer > 0f)) {
-          input.jumpBufferedTimer = 0f
-          vx = (if (moveDir != 0f) moveDir else if (facingRight) 1f else -1f) * 6.5f
-          vy = PhysicsConfig.jumpVelocityForHeight(1.75f)
-          enterPlayerState(PlayerState.JUMP, duration = (2f * vy / PhysicsConfig.GRAVITY * 0.72f))
-          sound.play(SfxType.JUMP)
         }
         return
       }
-    } else if (ladder != null && (input.joystickY < -0.45f || input.interactPressed) &&
-      playerState !in ATTACK_STATES &&
-      playerState !in DODGE_STATES
-    ) {
-      enterPlayerState(PlayerState.CLIMBING, duration = 0f)
-      vx = 0f
-      vy = 0f
-      grounded = false
+
+      // 3. Jump / Parkour Kick-Off from Ladder
+      if (combatBuffer.consume(BufferedAction.PARKOUR) || (abs(moveDir) > 0.35f && input.jumpBufferedTimer > 0f)) {
+        input.jumpBufferedTimer = 0f
+        val jumpDir = if (abs(moveDir) > 0.1f) (if (moveDir > 0f) 1f else -1f) else if (facingRight) 1f else -1f
+        facingRight = jumpDir > 0f
+        vx = jumpDir * 6.5f
+        vy = PhysicsConfig.jumpVelocityForHeight(1.75f)
+        grounded = false
+        groundPlatformId = null
+        ladderRegrabCooldown = 0.24f
+        enterPlayerState(PlayerState.JUMP, duration = (2f * vy / PhysicsConfig.GRAVITY * 0.72f))
+        sound.play(SfxType.JUMP)
+        return
+      }
+
+      // 4. Horizontal Step-Off onto Overlapping / Adjacent Platform (or intentional side release)
+      if (climbDir == 0f && abs(moveDir) > 0.50f && abs(input.joystickY) < 0.35f && !input.crouch) {
+        val sideDir = if (moveDir > 0f) 1f else -1f
+        val stepOffX = (px + sideDir * 0.28f).coerceIn(minX, maxX)
+        val sidePlat = CollisionSystem.findHighestSupportPlatform(stepOffX, py, footHalfW, platforms, toleranceUp = 0.18f, toleranceDown = 0.18f)
+        if (sidePlat != null &&
+          CollisionSystem.hasClearBodyBox(stepOffX, sidePlat.top, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles)
+        ) {
+          px = stepOffX
+          py = sidePlat.top
+          facingRight = sideDir > 0f
+          vx = sideDir * PhysicsConfig.WALK_SPEED * 0.65f
+          vy = 0f
+          grounded = true
+          groundPlatformId = sidePlat.id
+          ladderRegrabCooldown = 0.24f
+          enterPlayerState(PlayerState.WALK, duration = 0f)
+          return
+        } else if (abs(moveDir) > 0.72f) {
+          facingRight = sideDir > 0f
+          vx = sideDir * 2.4f
+          vy = 0f
+          grounded = false
+          groundPlatformId = null
+          ladderRegrabCooldown = 0.24f
+          enterPlayerState(PlayerState.FALLING, duration = 0f)
+          return
+        }
+      }
       return
+    }
+
+    // Ladder Attachment (bottom/mid climb-up OR top platform climb-down)
+    val wantClimbUp = input.joystickY < -0.45f
+    val wantClimbDown = input.isCrouchOrDown() && input.jumpBufferedTimer <= 0f
+    val wantClimbInteract = input.interactPressed
+    if (ladderRegrabCooldown <= 0f &&
+      dropThroughTimer <= 0f &&
+      playerState != PlayerState.DROP_DOWN &&
+      (wantClimbUp || wantClimbDown || wantClimbInteract) &&
+      playerState !in ATTACK_STATES &&
+      playerState !in DODGE_STATES &&
+      !inHitLock
+    ) {
+      val candidateLadder = findAttachableLadder(wantUp = wantClimbUp, wantDown = wantClimbDown, wantInteract = wantClimbInteract)
+      if (candidateLadder != null) {
+        val ladderCenter = candidateLadder.x + candidateLadder.width * 0.5f
+        val attachY =
+          if ((wantClimbDown || wantClimbInteract) && py >= candidateLadder.top - 0.12f) {
+            (candidateLadder.top - 0.16f).coerceAtLeast(candidateLadder.bottom + 0.02f)
+          } else {
+            py.coerceIn(candidateLadder.bottom, candidateLadder.top)
+          }
+        val currentXClear = CollisionSystem.hasClearBodyBox(px, attachY, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles)
+        val centerXClear = CollisionSystem.hasClearBodyBox(ladderCenter, attachY, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles)
+        if (currentXClear || centerXClear) {
+          if (!currentXClear && centerXClear) {
+            px = ladderCenter
+          }
+          py = attachY
+          vx = 0f
+          vy = 0f
+          grounded = false
+          groundPlatformId = null
+          ladderClimbPhase = (py / PhysicsConfig.LADDER_CYCLE_LENGTH_METERS) * (2f * PI).toFloat()
+          prevLadderClimbPhase = ladderClimbPhase
+          enterPlayerState(PlayerState.CLIMBING, duration = 0f)
+          return
+        }
+      }
     }
 
     // Defensive Block / Timed Parry (window ~9 frames = 0.15s + parry upgrade)
@@ -909,7 +1149,7 @@ class GameEngine(
       stamina -= 16f
       val dir = if (abs(moveDir) > 0.1f) (if (moveDir > 0f) 1f else -1f) else if (facingRight) 1f else -1f
       facingRight = dir > 0f
-      val isHighMomentum = playerState == PlayerState.SPRINT || playerState == PlayerState.SLIDE || abs(vx) > 7.6f
+      val isHighMomentum = playerState == PlayerState.SPRINT || playerState == PlayerState.SLIDE || abs(vx) > PhysicsConfig.SPRINT_STATE_SPEED_THRESHOLD
       if (isHighMomentum && grounded) {
         vx = dir * 10.6f * speedMult
         enterPlayerState(PlayerState.DIVE_ROLL, duration = 0.38f)
@@ -992,9 +1232,16 @@ class GameEngine(
     // Active skeletal melee hit detection synced to AttackDefinition Startup/Active/Recovery timeline
     evaluatePlayerActiveAttack(dt)
 
-    // Momentum-cancelable micro-state (DECEL_STOP yields immediately to deliberate directional/action input)
+    // Momentum-cancelable micro-state (DECEL_STOP yields immediately to deliberate directional/action input without an IDLE flash)
     if (playerState == PlayerState.DECEL_STOP && (abs(moveDir) > 0.12f || input.jumpBufferedTimer > 0f || combatBuffer.hasPending(BufferedAction.PARKOUR))) {
-      enterPlayerState(PlayerState.IDLE, duration = 0f, resetAnim = false)
+      val cancelState =
+        if (abs(moveDir) > 0.12f) {
+          val cancelSprint = input.sprint && stamina > 5f
+          groundStateForSpeed(abs(vx), cancelSprint)
+        } else {
+          PlayerState.IDLE
+        }
+      enterPlayerState(cancelState, duration = 0f, resetAnim = false)
     }
 
     // Advance & exit committed timed states cleanly
@@ -1004,62 +1251,79 @@ class GameEngine(
       when (playerState) {
         PlayerState.SLIDE, PlayerState.SLIDE_ATTACK -> vx = PhysicsConfig.expDamp(vx, 1.55f, dt)
         PlayerState.VAULT, PlayerState.VAULT_TWO_HAND -> {
-          val vMult = if (playerState == PlayerState.VAULT) 8.9f else 7.6f
-          vx = (if (facingRight) 1f else -1f) * vMult * speedMult
+          val vMult = if (playerState == PlayerState.VAULT) 8.4f else 7.4f
+          if (wallContactDir != 0 || ceilingContact) {
+            stateTimer = 0f
+          } else {
+            vx = (if (facingRight) 1f else -1f) * vMult * speedMult
+          }
           if (saveData.settings.graphicsQuality.trailsEnabled && trailTimer <= 0f) {
             trailTimer = 0.055f
             addPlayerTrail(alpha = 0.32f, colorHex = 0xFF38BDF8)
           }
         }
         PlayerState.LANDING_ROLL, PlayerState.DIVE_ROLL -> {
-          if (abs(moveDir) > 0.2f) {
-            val dir = if (moveDir > 0f) 1f else -1f
-            vx = dir * maxOf(abs(vx), 8.2f * speedMult)
+          val rollHeading = if (facingRight) 1f else -1f
+          val alignedPush = abs(moveDir) > 0.2f && (moveDir > 0f) == facingRight
+          if (alignedPush) {
+            vx = rollHeading * maxOf(abs(vx), 8.2f * speedMult)
           } else {
-            vx = PhysicsConfig.expDamp(vx, 1.3f, dt)
+            vx = PhysicsConfig.expDamp(vx, if (abs(moveDir) > 0.2f) 3.2f else 1.3f, dt)
           }
         }
         PlayerState.ATTACK_1, PlayerState.ATTACK_2, PlayerState.ATTACK_3, PlayerState.HEAVY_ATTACK -> {
           vx = PhysicsConfig.expDamp(vx, 9.5f, dt)
         }
         PlayerState.DECEL_STOP -> {
-          vx = PhysicsConfig.expDamp(vx, PhysicsConfig.GROUND_DECEL_DAMPING * 1.10f, dt)
-          if (abs(vx) < PhysicsConfig.MIN_GROUND_SPEED_SNAP) vx = 0f
-          if (abs(vx) <= 0.35f) stateTimer = 0f
+          isGroundBraking = true
+          vx = PhysicsConfig.expDampCapped(vx, PhysicsConfig.GROUND_DECEL_DAMPING * 1.12f, PhysicsConfig.GROUND_DECEL_MAX_RATE, dt)
+          if (abs(vx) <= PhysicsConfig.IDLE_STOP_SPEED_THRESHOLD) {
+            vx = 0f
+            stateTimer = 0f
+          }
         }
         PlayerState.PIVOT_TURN -> {
           val turnDir = if (facingRight) 1f else -1f
+          isGroundBraking = vx * turnDir < -0.05f
+          val holdingTurnDir = abs(moveDir) > 0.12f && (moveDir > 0f) == facingRight
           val targetTurnVx =
-            if (abs(moveDir) > 0.12f && (moveDir > 0f) == facingRight) {
-              turnDir * PhysicsConfig.WALK_SPEED * speedMult
-            } else {
-              0f
+            when {
+              isGroundBraking && holdingTurnDir -> turnDir * PhysicsConfig.WALK_SPEED * 0.65f * speedMult
+              holdingTurnDir -> turnDir * PhysicsConfig.WALK_SPEED * 0.85f * speedMult
+              else -> 0f
             }
-          vx = PhysicsConfig.approachExp(vx, targetTurnVx, PhysicsConfig.GROUND_PIVOT_BRAKE_RATE * sens, dt)
+          vx = PhysicsConfig.approachSmooth(
+            vx,
+            targetTurnVx,
+            PhysicsConfig.GROUND_PIVOT_BRAKE_RATE * sens,
+            PhysicsConfig.GROUND_PIVOT_MAX_DECEL * sens,
+            dt,
+          )
+          val elapsedPivot = stateDuration - stateTimer
+          if (elapsedPivot >= 0.10f && (!holdingTurnDir && abs(vx) <= PhysicsConfig.IDLE_STOP_SPEED_THRESHOLD || (holdingTurnDir && vx * turnDir >= 0.85f))) {
+            stateTimer = 0f
+          }
         }
         PlayerState.HARD_RECOVERY -> {
           vx = PhysicsConfig.expDamp(vx, 10.5f, dt)
         }
         PlayerState.PRECISION_LAND -> {
           if (abs(moveDir) > 0.12f) {
-            val wantSprintLand = (input.sprint || abs(moveDir) > 0.90f) && stamina > 5f
-            val wantRunLand = !wantSprintLand && abs(moveDir) > 0.52f
-            val targetLandSpeed =
-              (if (moveDir > 0f) 1f else -1f) *
-                when {
-                  wantSprintLand -> PhysicsConfig.SPRINT_SPEED
-                  wantRunLand -> PhysicsConfig.RUN_SPEED
-                  else -> PhysicsConfig.WALK_SPEED
-                } * speedMult
-            if (moveDir * vx < -0.15f && abs(vx) > 1.15f) {
-              vx = PhysicsConfig.approachExp(vx, 0f, PhysicsConfig.GROUND_PIVOT_BRAKE_RATE * sens, dt)
+            val wantSprintLand = input.sprint && abs(moveDir) > 0.25f && (stamina > 5f || (sprintLatched && stamina > 0.5f))
+            val targetLandSpeed = (if (moveDir > 0f) 1f else -1f) * PhysicsConfig.targetGroundSpeedForInput(abs(moveDir), wantSprintLand, speedMult)
+            if (moveDir * vx < -0.15f && abs(vx) > 0.85f) {
+              isGroundBraking = true
+              vx = PhysicsConfig.approachSmooth(vx, 0f, PhysicsConfig.GROUND_PIVOT_BRAKE_RATE * sens, PhysicsConfig.GROUND_PIVOT_MAX_DECEL * sens, dt)
             } else {
               facingRight = moveDir > 0f
-              vx = PhysicsConfig.approachExp(vx, targetLandSpeed, 8.5f * sens, dt)
+              val landAccel = if (wantSprintLand) PhysicsConfig.SPRINT_ACCEL_RATE else PhysicsConfig.RUN_ACCEL_RATE
+              val landMax = if (wantSprintLand) PhysicsConfig.SPRINT_MAX_ACCEL else PhysicsConfig.RUN_MAX_ACCEL
+              vx = PhysicsConfig.approachSmooth(vx, targetLandSpeed, landAccel * sens, landMax * sens, dt)
             }
           } else {
-            vx = PhysicsConfig.expDamp(vx, PhysicsConfig.GROUND_DECEL_DAMPING, dt)
-            if (abs(vx) < PhysicsConfig.MIN_GROUND_SPEED_SNAP) vx = 0f
+            isGroundBraking = abs(vx) > 0.5f
+            vx = PhysicsConfig.expDampCapped(vx, PhysicsConfig.GROUND_DECEL_DAMPING, PhysicsConfig.GROUND_DECEL_MAX_RATE, dt)
+            if (abs(vx) <= PhysicsConfig.IDLE_STOP_SPEED_THRESHOLD) vx = 0f
           }
         }
         else -> Unit
@@ -1067,6 +1331,12 @@ class GameEngine(
       if (stateTimer <= 0f) {
         val stayLow = isOverheadBlocked()
         val prevCommitted = playerState
+        val finishedVaultObsId = activeVaultObstacleId
+        if (prevCommitted == PlayerState.VAULT || prevCommitted == PlayerState.VAULT_TWO_HAND) {
+          resolvePostVaultOverlap(finishedVaultObsId)
+          activeVaultObstacleId = null
+        }
+        val holdingSprintNow = input.sprint && abs(moveDir) > 0.25f && (stamina > 5f || (sprintLatched && stamina > 0.5f))
         if (!grounded) {
           enterPlayerState(PlayerState.FALLING, duration = 0f)
         } else if (stayLow && abs(moveDir) > 0.1f) {
@@ -1074,18 +1344,24 @@ class GameEngine(
         } else if (stayLow) {
           enterPlayerState(PlayerState.CROUCH, duration = 0f)
         } else if ((prevCommitted == PlayerState.LANDING_ROLL || prevCommitted == PlayerState.DIVE_ROLL || prevCommitted == PlayerState.VAULT || prevCommitted == PlayerState.VAULT_TWO_HAND) && abs(moveDir) > 0.6f) {
-          vx = (if (moveDir > 0f) 1f else -1f) * 9.0f * speedMult
-          enterPlayerState(PlayerState.SPRINT, duration = 0f)
-        } else if (prevCommitted == PlayerState.PRECISION_LAND && abs(moveDir) > 0.08f) {
-          val landSpeed = abs(vx)
-          val nextLandGround =
-            when {
-              landSpeed > 8.1f -> PlayerState.SPRINT
-              landSpeed > 5.0f -> PlayerState.RUN
-              landSpeed > 0.35f -> PlayerState.WALK
-              else -> PlayerState.IDLE
-            }
-          enterPlayerState(nextLandGround, duration = 0f, resetAnim = false)
+          vx = (if (moveDir > 0f) 1f else -1f) * (if (input.sprint) PhysicsConfig.SPRINT_SPEED else PhysicsConfig.RUN_SPEED) * speedMult
+          enterPlayerState(if (input.sprint) PlayerState.SPRINT else PlayerState.RUN, duration = 0f, resetAnim = false)
+        } else if (abs(moveDir) > 0.08f && (
+            prevCommitted == PlayerState.PRECISION_LAND ||
+              prevCommitted == PlayerState.HARD_RECOVERY ||
+              prevCommitted == PlayerState.LANDING_ROLL ||
+              prevCommitted == PlayerState.DIVE_ROLL ||
+              prevCommitted == PlayerState.VAULT ||
+              prevCommitted == PlayerState.VAULT_TWO_HAND ||
+              prevCommitted == PlayerState.PIVOT_TURN ||
+              prevCommitted == PlayerState.DECEL_STOP
+            )
+        ) {
+          val resumeGround = groundStateForSpeed(abs(vx), holdingSprintNow)
+          enterPlayerState(resumeGround, duration = 0f, resetAnim = false)
+        } else if ((prevCommitted == PlayerState.PIVOT_TURN || prevCommitted == PlayerState.DECEL_STOP) && abs(vx) > PhysicsConfig.IDLE_STOP_SPEED_THRESHOLD) {
+          val resumeGround = groundStateForSpeed(abs(vx), holdingSprintNow)
+          enterPlayerState(resumeGround, duration = 0f, resetAnim = false)
         } else {
           enterPlayerState(PlayerState.IDLE, duration = 0f)
         }
@@ -1114,22 +1390,39 @@ class GameEngine(
         val dir = if ((nearbyVault.x + nearbyVault.width * 0.5f) >= px) 1f else -1f
         facingRight = dir > 0f
         if (nearbyVault.kind == ObstacleKind.HIGH_CLIMB_BLOCK) {
-          ledgeTargetX = nearbyVault.x + nearbyVault.width * 0.5f
-          ledgeTargetY = nearbyVault.y + nearbyVault.height
-          enterPlayerState(PlayerState.LEDGE_CLIMB, duration = 0.28f)
-          parkourScore += 65
-          score += 65
-          sound.play(SfxType.VAULT)
-          addCallout(px, py + 2.0f, "CLIMB +65", 0xFF22D3EE)
+          val climbX = (nearbyVault.x + nearbyVault.width * 0.5f).coerceIn(minX, maxX)
+          val climbY = nearbyVault.y + nearbyVault.height
+          if (CollisionSystem.hasClearBodyBox(climbX, climbY, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_LOW_HEIGHT, platforms, obstacles)) {
+            ledgeTargetX = climbX
+            ledgeTargetY = climbY
+            vx = 0f
+            vy = 0f
+            coyoteTimer = 0f
+            grounded = false
+            groundPlatformId = null
+            enterPlayerState(PlayerState.LEDGE_CLIMB, duration = 0.28f)
+            parkourScore += 65
+            score += 65
+            sound.play(SfxType.VAULT)
+            addCallout(px, py + 2.0f, "CLIMB +65", 0xFF22D3EE)
+            return
+          }
         } else if (hasVaultClearance(nearbyVault, dir)) {
           val isKongVault = nearbyVault.height > 1.15f
+          val reqHeight = maxOf(
+            if (isKongVault) PhysicsConfig.JUMP_HEIGHT_KONG_VAULT else PhysicsConfig.JUMP_HEIGHT_VAULT,
+            (nearbyVault.y + nearbyVault.height - py) + 0.10f,
+          )
+          activeVaultObstacleId = nearbyVault.id
           enterPlayerState(
             if (isKongVault) PlayerState.VAULT_TWO_HAND else PlayerState.VAULT,
-            duration = if (isKongVault) 0.38f else 0.34f,
+            duration = if (isKongVault) 0.40f else 0.36f,
           )
-          vy = PhysicsConfig.jumpVelocityForHeight(if (isKongVault) PhysicsConfig.JUMP_HEIGHT_KONG_VAULT else PhysicsConfig.JUMP_HEIGHT_VAULT)
-          vx = dir * (if (isKongVault) 7.6f else 8.8f) * speedMult
+          vy = PhysicsConfig.jumpVelocityForHeight(reqHeight)
+          vx = dir * (if (isKongVault) 7.4f else 8.4f) * speedMult
           grounded = false
+          groundPlatformId = null
+          coyoteTimer = 0f
           parkourScore += if (isKongVault) 60 else 50
           score += if (isKongVault) 60 else 50
           sound.play(SfxType.VAULT)
@@ -1152,8 +1445,10 @@ class GameEngine(
       val onOneWay = findStandingOneWayPlatform()
       if (!forcedLow && onOneWay != null && input.jumpBufferedTimer > 0f) {
         input.jumpBufferedTimer = 0f
+        coyoteTimer = 0f
         dropThroughTimer = 0.28f
         grounded = false
+        groundPlatformId = null
         py -= 0.14f
         vy = -2.2f
         enterPlayerState(PlayerState.DROP_DOWN, duration = 0f)
@@ -1165,10 +1460,12 @@ class GameEngine(
       } else if (abs(moveDir) > 0.12f) {
         facingRight = moveDir > 0f
         if (playerState != PlayerState.CRAWL) enterPlayerState(PlayerState.CRAWL, duration = 0f)
-        vx = (if (moveDir > 0f) 1f else -1f) * PhysicsConfig.CRAWL_SPEED * speedMult
+        val targetCrawl = (if (moveDir > 0f) 1f else -1f) * PhysicsConfig.CRAWL_SPEED * speedMult
+        vx = PhysicsConfig.approachSmooth(vx, targetCrawl, PhysicsConfig.WALK_ACCEL_RATE * sens, PhysicsConfig.WALK_MAX_ACCEL * sens, dt)
       } else {
         if (playerState != PlayerState.CROUCH) enterPlayerState(PlayerState.CROUCH, duration = 0f)
-        vx = PhysicsConfig.expDamp(vx, 12f, dt)
+        vx = PhysicsConfig.expDampCapped(vx, 12f, PhysicsConfig.GROUND_DECEL_MAX_RATE, dt)
+        if (abs(vx) <= PhysicsConfig.IDLE_STOP_SPEED_THRESHOLD) vx = 0f
       }
     } else if ((playerState == PlayerState.CROUCH || playerState == PlayerState.CRAWL) && !input.isCrouchOrDown() && !forcedLow) {
       enterPlayerState(PlayerState.IDLE, duration = 0f, resetAnim = false)
@@ -1178,42 +1475,63 @@ class GameEngine(
     val canGroundLocomote =
       !lockedState &&
         playerState !in GROUND_LOCO_BLOCKED_STATES
+    if (!input.sprint) {
+      sprintExhausted = false
+    } else if (sprintLatched && stamina <= 0.5f) {
+      sprintExhausted = true
+    } else if (sprintExhausted && stamina >= 18f) {
+      sprintExhausted = false
+    }
+    val holdingSprintInput = input.sprint && !sprintExhausted && abs(moveDir) > 0.25f && (stamina > 5f || (sprintLatched && stamina > 0.5f))
     if (canGroundLocomote) {
-      if (grounded && abs(moveDir) > 0.25f && moveDir * vx < -0.5f && abs(vx) > 5.0f) {
+      if (grounded && abs(moveDir) > 0.25f && moveDir * vx < -0.5f && abs(vx) > PhysicsConfig.PIVOT_TURN_MIN_SPEED) {
         facingRight = moveDir > 0f
-        enterPlayerState(PlayerState.PIVOT_TURN, duration = 0.16f)
+        sprintLatched = false
+        isGroundBraking = true
+        enterPlayerState(PlayerState.PIVOT_TURN, duration = 0.24f)
         spawnDust(px, py, 5)
-      } else if (grounded && abs(moveDir) <= 0.08f && abs(vx) > 6.2f) {
-        enterPlayerState(PlayerState.DECEL_STOP, duration = 0.16f)
-        vx = PhysicsConfig.expDamp(vx, PhysicsConfig.GROUND_DECEL_DAMPING * 1.10f, dt)
+      } else if (grounded && abs(moveDir) <= 0.08f && abs(vx) > PhysicsConfig.DECEL_STOP_MIN_SPEED) {
+        sprintLatched = false
+        isGroundBraking = true
+        enterPlayerState(PlayerState.DECEL_STOP, duration = 0.24f)
+        vx = PhysicsConfig.expDampCapped(vx, PhysicsConfig.GROUND_DECEL_DAMPING * 1.12f, PhysicsConfig.GROUND_DECEL_MAX_RATE, dt)
         spawnDust(px, py, 4)
       } else if (abs(moveDir) > 0.08f) {
-        val reversingOnGround = grounded && moveDir * vx < -0.15f && abs(vx) > 1.15f
+        val reversingOnGround = grounded && moveDir * vx < -0.05f && abs(vx) > PhysicsConfig.GROUND_REVERSE_SNAP_SPEED
         if (reversingOnGround) {
           // Brake existing forward momentum cleanly before turning character facing to prevent moonwalking
           facingRight = vx > 0f
-          vx = PhysicsConfig.approachExp(vx, 0f, PhysicsConfig.GROUND_PIVOT_BRAKE_RATE * sens, dt)
+          sprintLatched = false
+          isGroundBraking = true
+          vx = PhysicsConfig.approachSmooth(vx, 0f, PhysicsConfig.GROUND_PIVOT_BRAKE_RATE * sens, PhysicsConfig.GROUND_PIVOT_MAX_DECEL * sens, dt)
         } else {
-          val wantSprint = (input.sprint || abs(moveDir) > 0.90f) && stamina > 5f
-          val wantRun = !wantSprint && abs(moveDir) > 0.52f
-          val base =
-            when {
-              wantSprint -> PhysicsConfig.SPRINT_SPEED
-              wantRun -> PhysicsConfig.RUN_SPEED
-              else -> PhysicsConfig.WALK_SPEED
-            }
-          val targetSpeed = (if (moveDir > 0f) 1f else -1f) * base * speedMult
+          val moveMag = abs(moveDir)
+          val wantSprint = grounded && holdingSprintInput
+          val wantRun = !wantSprint && moveMag > 0.48f
+          val targetMag = PhysicsConfig.targetGroundSpeedForInput(moveMag, wantSprint, speedMult)
+          val targetSpeed = (if (moveDir > 0f) 1f else -1f) * targetMag
           if (grounded) {
             facingRight = moveDir > 0f
+            sprintLatched = wantSprint
             if (wantSprint) stamina = (stamina - 7.5f * dt).coerceAtLeast(0f)
+            val isSlowingDown = abs(targetSpeed) + 0.25f < abs(vx)
             val rate =
               when {
+                isSlowingDown -> PhysicsConfig.GROUND_DECEL_DAMPING
                 wantSprint -> PhysicsConfig.SPRINT_ACCEL_RATE
                 wantRun -> PhysicsConfig.RUN_ACCEL_RATE
                 else -> PhysicsConfig.WALK_ACCEL_RATE
               }
-            vx = PhysicsConfig.approachExp(vx, targetSpeed, rate * sens, dt)
+            val maxAccel =
+              when {
+                isSlowingDown -> PhysicsConfig.GROUND_DECEL_MAX_RATE
+                wantSprint -> PhysicsConfig.SPRINT_MAX_ACCEL
+                wantRun -> PhysicsConfig.RUN_MAX_ACCEL
+                else -> PhysicsConfig.WALK_MAX_ACCEL
+              }
+            vx = PhysicsConfig.approachSmooth(vx, targetSpeed, rate * sens, maxAccel * sens, dt)
           } else {
+            sprintLatched = false
             val reversingInAir = moveDir * vx < -0.05f
             if (reversingInAir) {
               // Smooth airborne counter-steering without instant velocity/facing snap
@@ -1234,17 +1552,22 @@ class GameEngine(
           }
         }
       } else {
-        // Exponential damping when no horizontal input
+        sprintLatched = false
+        // Acceleration-capped exponential damping when no horizontal input
         if (grounded) {
-          vx = PhysicsConfig.expDamp(vx, PhysicsConfig.GROUND_DECEL_DAMPING, dt)
-          if (abs(vx) < PhysicsConfig.MIN_GROUND_SPEED_SNAP) vx = 0f
+          if (abs(vx) > 0.35f) isGroundBraking = true
+          vx = PhysicsConfig.expDampCapped(vx, PhysicsConfig.GROUND_DECEL_DAMPING, PhysicsConfig.GROUND_DECEL_MAX_RATE, dt)
+          if (abs(vx) <= PhysicsConfig.IDLE_STOP_SPEED_THRESHOLD) vx = 0f
         } else {
           vx = PhysicsConfig.expDamp(vx, PhysicsConfig.AIR_DRAG_DAMPING, dt)
         }
       }
     } else if (playerState == PlayerState.BLOCK) {
-      vx = PhysicsConfig.expDamp(vx, 10f, dt)
+      sprintLatched = false
+      vx = PhysicsConfig.expDampCapped(vx, 10f, PhysicsConfig.GROUND_DECEL_MAX_RATE, dt)
       if (!input.blockHeld) enterPlayerState(PlayerState.IDLE, duration = 0f, resetAnim = false)
+    } else {
+      sprintLatched = false
     }
 
     if (grounded) {
@@ -1313,8 +1636,8 @@ class GameEngine(
         vy = PhysicsConfig.jumpVelocityForHeight(PhysicsConfig.JUMP_HEIGHT_NORMAL) * jumpMult
         val nextJumpState =
           when {
-            abs(vx) > 8.2f -> PlayerState.FRONT_FLIP
-            abs(vx) > 6.6f -> PlayerState.LONG_JUMP
+            abs(vx) > PhysicsConfig.SPRINT_SPEED * 0.85f -> PlayerState.FRONT_FLIP
+            abs(vx) > PhysicsConfig.RUN_SPEED * 0.92f -> PlayerState.LONG_JUMP
             else -> PlayerState.JUMP
           }
         enterPlayerState(nextJumpState, duration = if (nextJumpState == PlayerState.JUMP) 0.12f else 0.66f)
@@ -1370,6 +1693,7 @@ class GameEngine(
 
     val wasGrounded = grounded
     val ignoreVaultObs = playerState == PlayerState.VAULT || playerState == PlayerState.VAULT_TWO_HAND
+    val vaultObsId = if (ignoreVaultObs) activeVaultObstacleId else null
     val res =
       CollisionSystem.stepCharacterPhysics(
         startX = px,
@@ -1386,6 +1710,8 @@ class GameEngine(
         dropThroughOneWay = dropThroughTimer > 0f,
         ignoreVaultObstacles = ignoreVaultObs,
         recordWallOnRooftop = false,
+        wasGrounded = wasGrounded,
+        vaultingObstacleId = vaultObsId,
       )
     px = res.x
     py = res.y
@@ -1397,7 +1723,9 @@ class GameEngine(
         res.vy
       }
     grounded = res.grounded
+    groundPlatformId = res.groundPlatformId
     wallContactDir = res.wallContactDir
+    ceilingContact = res.ceilingContact
     if (wallContactDir != 0 && !grounded) {
       wallCoyoteTimer = 0.14f
       lastWallContactDir = wallContactDir
@@ -1405,13 +1733,25 @@ class GameEngine(
     val impactVy = res.impactVy
 
     // Automatic Ledge Grab check while airborne
-    if (!grounded && vy < 1.5f && playerState !in LEDGE_GRAB_BLOCKED_STATES) {
+    if (!grounded &&
+      vy < 1.5f &&
+      ledgeGrabCooldown <= 0f &&
+      dropThroughTimer <= 0f &&
+      !input.isCrouchOrDown() &&
+      playerState !in LEDGE_GRAB_BLOCKED_STATES
+    ) {
       checkLedgeGrab(moveDir)
     }
 
+    val rawLocomotionAccelX = if (grounded && dt > 0.0001f) ((vx - prevVxForAccel) / dt).coerceIn(-35f, 35f) else 0f
+    locomotionAccelX = if (grounded) PhysicsConfig.approachExp(locomotionAccelX, rawLocomotionAccelX, 16f, dt) else 0f
+    if (res.wallContactDir != 0) locomotionAccelX = 0f
+
     // Impact-scaled Landing Resolution calibrated for Earth-gravity impact velocities
     if (!wasGrounded && grounded) {
+      activeVaultObstacleId = null
       val explicitCushion = input.isCrouchOrDown() || combatBuffer.hasPending(BufferedAction.PARKOUR)
+      val hasHorizontalRollMomentum = abs(vx) > 2.2f || abs(moveDir) > 0.25f
       landingImpactIntensity = ((-impactVy - 3.0f) / 10.5f).coerceIn(0.15f, 1.0f)
       if (impactVy < -12.8f && !explicitCushion && abs(moveDir) <= 0.45f) {
         enterPlayerState(PlayerState.HARD_RECOVERY, duration = 0.38f + landingImpactIntensity * 0.10f)
@@ -1419,7 +1759,7 @@ class GameEngine(
         sound.play(SfxType.LAND)
         spawnDust(px, py, 12)
         camera.addShake(0.22f, saveData.settings)
-      } else if (impactVy < -9.6f || (impactVy < -7.5f && explicitCushion)) {
+      } else if ((impactVy < -9.6f && (hasHorizontalRollMomentum || explicitCushion)) || (impactVy < -7.5f && explicitCushion)) {
         enterPlayerState(PlayerState.LANDING_ROLL, duration = 0.30f + landingImpactIntensity * 0.10f)
         parkourScore += 40
         score += 40
@@ -1429,18 +1769,12 @@ class GameEngine(
       } else if (impactVy < -3.2f) {
         enterPlayerState(PlayerState.PRECISION_LAND, duration = 0.11f + landingImpactIntensity * 0.09f)
         if (abs(moveDir) <= 0.12f) {
-          vx = PhysicsConfig.expDamp(vx, PhysicsConfig.GROUND_DECEL_DAMPING, dt)
+          vx = PhysicsConfig.expDampCapped(vx, PhysicsConfig.GROUND_DECEL_DAMPING, PhysicsConfig.GROUND_DECEL_MAX_RATE, dt)
         }
         sound.play(SfxType.LAND)
         spawnDust(px, py, 6)
       } else {
-        val nextLand =
-          when {
-            abs(vx) > 8.1f -> PlayerState.SPRINT
-            abs(vx) > 5.0f -> PlayerState.RUN
-            abs(vx) > 0.35f -> PlayerState.WALK
-            else -> PlayerState.IDLE
-          }
+        val nextLand = groundStateForSpeed(abs(vx), holdingSprintInput)
         enterPlayerState(nextLand, duration = 0f, resetAnim = false)
       }
     }
@@ -1468,6 +1802,19 @@ class GameEngine(
       stateTimer = (stateTimer - dt).coerceAtLeast(0f)
     }
 
+    if (!grounded && (
+        playerState == PlayerState.DECEL_STOP ||
+          playerState == PlayerState.PIVOT_TURN ||
+          playerState == PlayerState.PRECISION_LAND ||
+          playerState == PlayerState.CROUCH ||
+          playerState == PlayerState.CRAWL ||
+          playerState == PlayerState.BLOCK
+        )
+    ) {
+      val airFromLedge = if (wallContactDir != 0) PlayerState.WALL_RUN else PlayerState.FALLING
+      enterPlayerState(airFromLedge, duration = 0f, resetAnim = airFromLedge == PlayerState.WALL_RUN)
+    }
+
     val stillLocked =
       isCommittedGroundOrCombatAction(playerState) ||
         playerState in STILL_LOCKED_EXTRA_STATES
@@ -1489,13 +1836,7 @@ class GameEngine(
         }
       } else {
         val speed = abs(vx)
-        val nextGround =
-          when {
-            speed > 8.1f -> PlayerState.SPRINT
-            speed > 5.0f -> PlayerState.RUN
-            speed > 0.35f -> PlayerState.WALK
-            else -> PlayerState.IDLE
-          }
+        val nextGround = groundStateForSpeed(speed, holdingSprintInput)
         if (nextGround != playerState) {
           if (playerState == PlayerState.IDLE && nextGround != PlayerState.IDLE) {
             gaitPhase = 0.20f
@@ -1515,7 +1856,7 @@ class GameEngine(
       val cycleLen = PhysicsConfig.gaitCycleLength(speed, isCrawl = playerState == PlayerState.CRAWL)
       val prevPhase = gaitPhase
       gaitPhase += (speed * dt / cycleLen) * (2f * PI).toFloat()
-      if ((gaitPhase / PI.toFloat()).toInt() != (prevPhase / PI.toFloat()).toInt() && speed > 1.2f) {
+      if ((gaitPhase / PI.toFloat()).toInt() != (prevPhase / PI.toFloat()).toInt() && speed > 0.65f && !isGroundBraking) {
         sound.play(SfxType.FOOTSTEP)
         if (playerState == PlayerState.SPRINT) spawnDust(px, py, 2)
       }
@@ -1643,99 +1984,246 @@ class GameEngine(
   private fun isOverheadBlocked(): Boolean {
     val halfW = 0.28f
     val standingTop = py + 1.68f
-    if (
-      obstacles.any { obs ->
-        !obs.destroyed &&
-          obs.kind == ObstacleKind.SLIDE_OVERHEAD &&
-          px + halfW > obs.x &&
-          px - halfW < obs.x + obs.width &&
-          py <= obs.y + 0.1f &&
-          standingTop > obs.y
+    for (i in obstacles.indices) {
+      val obs = obstacles[i]
+      if (!obs.destroyed &&
+        obs.kind == ObstacleKind.SLIDE_OVERHEAD &&
+        px + halfW > obs.x &&
+        px - halfW < obs.x + obs.width &&
+        py <= obs.y + 0.1f &&
+        standingTop > obs.y
+      ) {
+        return true
       }
-    ) {
-      return true
     }
-    return platforms.any { p ->
-      (p.kind == PlatformKind.ROOFTOP || p.kind == PlatformKind.WALL_PILLAR) &&
+    for (i in platforms.indices) {
+      val p = platforms[i]
+      if ((p.kind == PlatformKind.ROOFTOP || p.kind == PlatformKind.WALL_PILLAR || p.kind == PlatformKind.CRANE_MOVING) &&
         px + halfW > p.left &&
         px - halfW < p.right &&
         py < p.bottom &&
         standingTop > p.bottom
+      ) {
+        return true
+      }
     }
+    return false
   }
 
   private fun hasVaultClearance(obs: Obstacle, dir: Float): Boolean {
-    val landStartX = if (dir > 0f) obs.x + obs.width else obs.x - 0.85f
-    val landEndX = landStartX + 0.85f
+    val obsLeft = obs.x
+    val obsRight = obs.x + obs.width
+    val corridorStart = if (dir > 0f) minOf(px, obsLeft) else obsLeft - 1.35f
+    val corridorEnd = if (dir > 0f) obsRight + 1.35f else maxOf(px, obsRight)
     val checkBottom = obs.y + 0.15f
-    val checkTop = obs.y + obs.height + 1.45f
-    return platforms.none { p ->
-      (p.kind == PlatformKind.WALL_PILLAR || p.kind == PlatformKind.ROOFTOP) &&
-        p.left < landEndX &&
-        p.right > landStartX &&
-        p.top > checkBottom &&
-        p.bottom < checkTop
+    val checkTop = obs.y + obs.height + PhysicsConfig.PLAYER_VAULT_HEIGHT + 0.35f
+
+    for (i in platforms.indices) {
+      val p = platforms[i]
+      if (p.kind == PlatformKind.LADDER) continue
+      if (p.kind == PlatformKind.WALL_PILLAR || p.kind == PlatformKind.ROOFTOP || p.kind == PlatformKind.CRANE_MOVING) {
+        val landZoneOverlap =
+          if (dir > 0f) p.left < obsRight + 1.15f && p.right > obsRight - 0.10f
+          else p.right > obsLeft - 1.15f && p.left < obsLeft + 0.10f
+        if (landZoneOverlap && p.top > checkBottom && p.bottom < checkTop) {
+          return false
+        }
+        // Check ceiling overhang directly above obstacle
+        if (p.left < corridorEnd && p.right > corridorStart && p.bottom < checkTop && p.bottom > obs.y + obs.height - 0.10f) {
+          return false
+        }
+      }
+    }
+
+    for (i in obstacles.indices) {
+      val other = obstacles[i]
+      if (other.destroyed || other.id == obs.id) continue
+      val otherTop = other.y + other.height
+      if (other.kind == ObstacleKind.SLIDE_OVERHEAD) {
+        if (other.x < corridorEnd && other.x + other.width > corridorStart && other.y < checkTop && otherTop > obs.y + obs.height) {
+          return false
+        }
+      } else {
+        val blockingLanding =
+          if (dir > 0f) other.x < obsRight + 1.05f && other.x + other.width > obsRight - 0.05f
+          else other.x + other.width > obsLeft - 1.05f && other.x < obsLeft + 0.05f
+        if (blockingLanding && otherTop > checkBottom && other.y < checkTop) {
+          return false
+        }
+      }
+    }
+    return true
+  }
+
+  private fun resolvePostVaultOverlap(vaultObsId: String?) {
+    if (vaultObsId == null) return
+    var obs: Obstacle? = null
+    for (i in obstacles.indices) {
+      val candidate = obstacles[i]
+      if (!candidate.destroyed && candidate.id == vaultObsId) {
+        obs = candidate
+        break
+      }
+    }
+    if (obs == null) return
+    val obsTop = obs.y + obs.height
+    val bodyH = CollisionSystem.playerHeightForState(PlayerState.IDLE)
+    if (px + PhysicsConfig.PLAYER_HALF_WIDTH > obs.x &&
+      px - PhysicsConfig.PLAYER_HALF_WIDTH < obs.x + obs.width &&
+      py < obsTop - 0.02f &&
+      py + bodyH > obs.y + 0.02f
+    ) {
+      if (py >= obsTop - 0.42f &&
+        CollisionSystem.hasClearBodyBox(px, obsTop, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_LOW_HEIGHT, platforms, obstacles)
+      ) {
+        py = obsTop
+        vy = 0f
+        grounded = true
+      } else {
+        val pushRight = (obs.x + obs.width + PhysicsConfig.PLAYER_HALF_WIDTH).coerceIn(minX, maxX)
+        val pushLeft = (obs.x - PhysicsConfig.PLAYER_HALF_WIDTH).coerceIn(minX, maxX)
+        val candX = if (facingRight) pushRight else pushLeft
+        if (CollisionSystem.hasClearBodyBox(candX, py, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles)) {
+          px = candX
+        } else {
+          px = if (abs(px - pushLeft) <= abs(pushRight - px)) pushLeft else pushRight
+        }
+        vx = 0f
+      }
     }
   }
 
   private fun checkLedgeGrab(moveDir: Float) {
     val reachX = 0.58f
     val handY = py + 1.55f
-    for (p in platforms) {
+    for (i in platforms.indices) {
+      val p = platforms[i]
       if (p.kind == PlatformKind.LADDER || p.kind == PlatformKind.HAZARD_ELECTRIC) continue
       if (abs(handY - p.top) < 0.34f) {
         if (moveDir > 0.2f && abs((px + reachX) - p.left) < 0.38f && px < p.left) {
-          px = p.left - 0.34f
-          py = p.top - 1.55f
-          ledgeTargetX = p.left + 0.55f
-          ledgeTargetY = p.top
-          facingRight = true
-          vx = 0f
-          vy = 0f
-          playerState = PlayerState.LEDGE_GRAB
-          sound.play(SfxType.LAND)
-          return
+          val hangX = (p.left - 0.34f).coerceIn(minX, maxX)
+          val hangY = p.top - 1.55f
+          val targetX = (p.left + 0.55f).coerceIn(minX, maxX)
+          val targetY = p.top
+          if (CollisionSystem.hasClearBodyBox(hangX, hangY, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles) &&
+            CollisionSystem.hasClearBodyBox(targetX, targetY, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_LOW_HEIGHT, platforms, obstacles)
+          ) {
+            px = hangX
+            py = hangY
+            ledgeTargetX = targetX
+            ledgeTargetY = targetY
+            facingRight = true
+            vx = 0f
+            vy = 0f
+            coyoteTimer = 0f
+            enterPlayerState(PlayerState.LEDGE_GRAB, duration = 0f)
+            sound.play(SfxType.LAND)
+            return
+          }
         }
         if (moveDir < -0.2f && abs((px - reachX) - p.right) < 0.38f && px > p.right) {
-          px = p.right + 0.34f
-          py = p.top - 1.55f
-          ledgeTargetX = p.right - 0.55f
-          ledgeTargetY = p.top
-          facingRight = false
-          vx = 0f
-          vy = 0f
-          playerState = PlayerState.LEDGE_GRAB
-          sound.play(SfxType.LAND)
-          return
+          val hangX = (p.right + 0.34f).coerceIn(minX, maxX)
+          val hangY = p.top - 1.55f
+          val targetX = (p.right - 0.55f).coerceIn(minX, maxX)
+          val targetY = p.top
+          if (CollisionSystem.hasClearBodyBox(hangX, hangY, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles) &&
+            CollisionSystem.hasClearBodyBox(targetX, targetY, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_LOW_HEIGHT, platforms, obstacles)
+          ) {
+            px = hangX
+            py = hangY
+            ledgeTargetX = targetX
+            ledgeTargetY = targetY
+            facingRight = false
+            vx = 0f
+            vy = 0f
+            coyoteTimer = 0f
+            enterPlayerState(PlayerState.LEDGE_GRAB, duration = 0f)
+            sound.play(SfxType.LAND)
+            return
+          }
         }
       }
     }
   }
 
   private fun findOverlappingLadder(): Platform? {
-    return platforms.firstOrNull { p ->
-      p.kind == PlatformKind.LADDER &&
-        px in (p.left - 0.45f)..(p.right + 0.45f) &&
-        py in (p.bottom - 0.2f)..(p.top + 0.1f)
+    var best: Platform? = null
+    var bestDist = Float.MAX_VALUE
+    for (i in platforms.indices) {
+      val p = platforms[i]
+      if (p.kind != PlatformKind.LADDER) continue
+      if (px in (p.left - PhysicsConfig.LADDER_ATTACH_HALF_RANGE)..(p.right + PhysicsConfig.LADDER_ATTACH_HALF_RANGE) &&
+        py in (p.bottom - 0.18f)..(p.top + 0.16f)
+      ) {
+        val d = abs(px - (p.x + p.width * 0.5f))
+        if (d < bestDist) {
+          bestDist = d
+          best = p
+        }
+      }
     }
+    return best
+  }
+
+  private fun findAttachableLadder(wantUp: Boolean, wantDown: Boolean, wantInteract: Boolean): Platform? {
+    var best: Platform? = null
+    var bestDist = Float.MAX_VALUE
+    for (i in platforms.indices) {
+      val p = platforms[i]
+      if (p.kind != PlatformKind.LADDER) continue
+      if (px !in (p.left - PhysicsConfig.LADDER_ATTACH_HALF_RANGE)..(p.right + PhysicsConfig.LADDER_ATTACH_HALF_RANGE)) continue
+      val canUp = (wantUp || wantInteract) && py in (p.bottom - 0.16f)..(p.top - 0.14f)
+      val canDown = (wantDown || wantInteract) && py in (p.bottom + 0.22f)..(p.top + 0.16f)
+      if (canUp || canDown) {
+        val d = abs(px - (p.x + p.width * 0.5f))
+        if (d < bestDist) {
+          bestDist = d
+          best = p
+        }
+      }
+    }
+    return best
   }
 
   private fun findStandingOneWayPlatform(): Platform? {
-    return platforms.firstOrNull { p ->
-      (p.kind == PlatformKind.FIRE_ESCAPE || p.kind == PlatformKind.BRIDGE || p.kind == PlatformKind.PIPE_WALKWAY) &&
-        px in (p.left - 0.2f)..(p.right + 0.2f) &&
+    val footHalfW = (PhysicsConfig.PLAYER_HALF_WIDTH - 0.02f).coerceAtLeast(0.14f)
+    for (i in platforms.indices) {
+      val p = platforms[i]
+      if ((p.kind == PlatformKind.FIRE_ESCAPE || p.kind == PlatformKind.BRIDGE || p.kind == PlatformKind.PIPE_WALKWAY) &&
+        px + footHalfW > p.left &&
+        px - footHalfW < p.right &&
         abs(py - p.top) < 0.15f
+      ) {
+        return p
+      }
     }
+    return null
   }
 
   private fun findNearbyVaultObstacle(): Obstacle? {
     val dir = if (facingRight) 1f else -1f
-    return obstacles.firstOrNull { obs ->
-      !obs.destroyed &&
-        (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE || obs.kind == ObstacleKind.HIGH_CLIMB_BLOCK) &&
-        abs(py - obs.y) < 0.6f &&
-        ((dir > 0f && obs.x - px in -0.3f..1.85f) || (dir < 0f && px - (obs.x + obs.width) in -0.3f..1.85f))
+    var best: Obstacle? = null
+    var bestDist = Float.MAX_VALUE
+    for (i in obstacles.indices) {
+      val obs = obstacles[i]
+      if (obs.destroyed) continue
+      val validKind =
+        obs.kind == ObstacleKind.VAULT_BARRIER ||
+          obs.kind == ObstacleKind.BREAKABLE_CRATE ||
+          obs.kind == ObstacleKind.HIGH_CLIMB_BLOCK
+      if (!validKind) continue
+      val validHeight =
+        if (obs.kind == ObstacleKind.HIGH_CLIMB_BLOCK) obs.height in 0.90f..2.20f
+        else obs.height in 0.42f..1.55f
+      if (!validHeight) continue
+      if (abs(py - obs.y) > 0.35f) continue
+      val dist = if (dir > 0f) obs.x - px else px - (obs.x + obs.width)
+      if (dist in -0.25f..1.85f && abs(dist) < bestDist) {
+        bestDist = abs(dist)
+        best = obs
+      }
     }
+    return best
   }
 
   private fun updateProjectiles(dt: Float) {
@@ -2173,6 +2661,9 @@ class GameEngine(
     vx = knockDir * PhysicsConfig.impulseToVelocity(impulse, PhysicsConfig.PLAYER_MASS)
     vy = 3.4f
     grounded = false
+    groundPlatformId = null
+    coyoteTimer = 0f
+    activeVaultObstacleId = null
     sound.play(SfxType.HURT)
     triggerHaptic()
     spawnSparks(px, py + 1.0f, 10, 0xFFF43F5E)
@@ -2393,6 +2884,7 @@ class GameEngine(
         gaitPhase,
         landingImpactIntensity,
         wallContactDir,
+        climbPhase = ladderClimbPhase,
       )
     val hurtboxes = mutableListOf<DebugBox>()
     CombatSystem.playerHurtboxes(px, py, facingRight, playerPose, saveData.equippedWeapon).forEach { hb ->
@@ -2478,12 +2970,12 @@ class GameEngine(
     val activeBoss = enemies.firstOrNull { it.type.isBoss && it.aiState != EnemyAIState.DEFEATED && abs(px - it.x) < 18f }
     val activeTutorial = tutorials.firstOrNull { px in it.minX..it.maxX }
     val nearVault = findNearbyVaultObstacle() != null
-    val nearLadder = findOverlappingLadder() != null
+    val nearLadder = findAttachableLadder(wantUp = true, wantDown = true, wantInteract = true) != null
     val interactionHint =
       when {
         playerState == PlayerState.LEDGE_GRAB -> "Tap JUMP / INTERACT to Climb Up"
         playerState == PlayerState.CRAWL -> "Overhead Duct — Stay Low to Clear"
-        nearLadder && playerState != PlayerState.CLIMBING -> "Push UP or INTERACT to Climb Ladder"
+        nearLadder && playerState != PlayerState.CLIMBING -> "Push UP, DOWN or INTERACT to Climb Ladder"
         nearVault -> "Tap PARKOUR / INTERACT to Vault"
         wallContactDir != 0 && !grounded -> "Tap JUMP to Wall-Kick"
         else -> null
@@ -2632,7 +3124,27 @@ class GameEngine(
       setOf(PlayerState.BLOCK, PlayerState.CROUCH, PlayerState.CRAWL)
 
     private val GROUND_JUMP_BLOCKED_STATES =
-      setOf(PlayerState.HARD_RECOVERY, PlayerState.DODGE, PlayerState.DIVE_ROLL)
+      setOf(
+        PlayerState.HARD_RECOVERY,
+        PlayerState.DODGE,
+        PlayerState.DIVE_ROLL,
+        PlayerState.VAULT,
+        PlayerState.VAULT_TWO_HAND,
+        PlayerState.LEDGE_GRAB,
+        PlayerState.LEDGE_CLIMB,
+        PlayerState.CLIMBING,
+        PlayerState.DROP_DOWN,
+        PlayerState.SLIDE_ATTACK,
+        PlayerState.ATTACK_1,
+        PlayerState.ATTACK_2,
+        PlayerState.ATTACK_3,
+        PlayerState.HEAVY_ATTACK,
+        PlayerState.ENERGY_SHOT,
+        PlayerState.THROW_GRENADE,
+        PlayerState.PARRY,
+        PlayerState.KNOCKDOWN,
+        PlayerState.DEATH,
+      )
 
     private val JUMP_CUT_EXTRA_STATES =
       setOf(PlayerState.JUMP, PlayerState.RISING, PlayerState.AIR_KICK)

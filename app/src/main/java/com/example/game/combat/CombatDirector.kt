@@ -509,6 +509,7 @@ class CombatDirector {
         dropThroughOneWay = false,
         ignoreVaultObstacles = false,
         recordWallOnRooftop = true,
+        wasGrounded = e.grounded,
       )
 
     e.x = res.x

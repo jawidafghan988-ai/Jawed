@@ -393,6 +393,7 @@ object WorldRenderer {
             gaitPhase = tr.gaitPhase,
             impactIntensity = tr.impactIntensity,
             wallContactDir = tr.wallContactDir,
+            facingRight = tr.facingRight,
           )
         StickmanRig.drawStickman(
           scope = this,
@@ -423,6 +424,10 @@ object WorldRenderer {
           gaitPhase = engine.interpGaitPhase(interpAlpha),
           impactIntensity = engine.landingImpactIntensity,
           wallContactDir = engine.wallContactDir,
+          accelX = engine.locomotionAccelX,
+          facingRight = engine.facingRight,
+          isBraking = engine.isGroundBraking,
+          climbPhase = engine.interpClimbPhase(interpAlpha),
         )
       val stateElapsed = (engine.stateDuration - engine.stateTimer).coerceAtLeast(0f)
       val dodgeIFrame = CombatSystem.isDodgeIFrameActive(engine.playerState, stateElapsed)
