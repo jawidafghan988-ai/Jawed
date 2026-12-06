@@ -276,6 +276,12 @@ data class MotionTrailSample(
   val animTime: Float,
   var alpha: Float,
   val colorHex: Long,
+  val progress: Float = 0f,
+  val gaitPhase: Float = 0f,
+  val vx: Float = 0f,
+  val vy: Float = 0f,
+  val impactIntensity: Float = 0.5f,
+  val wallContactDir: Int = 0,
 )
 
 data class FloatingCallout(

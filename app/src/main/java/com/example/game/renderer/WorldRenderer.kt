@@ -275,6 +275,7 @@ object WorldRenderer {
 
       // 8. Dynamic Ground Shadows (Medium & High)
       val showShadows = engine.saveData.settings.graphicsQuality.shadowsEnabled
+      val simDt = if (engine.isPaused || engine.hitStopTimer > 0f) 0f else dt.coerceIn(0f, 0.033f)
       if (showShadows && engine.grounded) {
         val sp = project(engine.px, engine.py, 0f)
         val sw = (ppm * 0.62f).coerceIn(24f, 64f)
@@ -304,7 +305,7 @@ object WorldRenderer {
             e.aiState == EnemyAIState.STUNNED || e.aiState == EnemyAIState.BOSS_RECOVERY -> Color(0xFF22D3EE)
             else -> Color(e.type.accentHex)
           }
-        val pose = StickmanRig.blendedPoseForEnemy(e, dt)
+        val pose = StickmanRig.blendedPoseForEnemy(e, simDt)
         StickmanRig.drawStickman(
           scope = this,
           worldX = e.x,
@@ -356,7 +357,18 @@ object WorldRenderer {
 
       // 11. Motion Afterimage Trails
       for (tr in engine.motionTrails) {
-        val pose = StickmanRig.poseForPlayer(tr.state, tr.animTime, 0f, 0f, engine.saveData.equippedWeapon)
+        val pose =
+          StickmanRig.poseForPlayer(
+            state = tr.state,
+            t = tr.animTime,
+            vx = tr.vx,
+            vy = tr.vy,
+            weapon = engine.saveData.equippedWeapon,
+            progress = tr.progress,
+            gaitPhase = tr.gaitPhase,
+            impactIntensity = tr.impactIntensity,
+            wallContactDir = tr.wallContactDir,
+          )
         StickmanRig.drawStickman(
           scope = this,
           worldX = tr.x,
@@ -374,14 +386,26 @@ object WorldRenderer {
 
       // 12. Protagonist — SHADOW (with blended 2-bone IK pose, weapon stance & scarf)
       val equipped = engine.saveData.equippedWeapon
-      val shadowPose = StickmanRig.blendedPoseForPlayer(engine.playerState, engine.animTime, engine.vx, engine.vy, dt, equipped)
+      val shadowPose =
+        StickmanRig.blendedPoseForPlayer(
+          state = engine.playerState,
+          t = engine.animTime,
+          vx = engine.vx,
+          vy = engine.vy,
+          dt = simDt,
+          weapon = equipped,
+          progress = if (engine.stateDuration > 0.0001f) engine.stateProgress else -1f,
+          gaitPhase = engine.gaitPhase,
+          impactIntensity = engine.landingImpactIntensity,
+          wallContactDir = engine.wallContactDir,
+        )
       val shadowAlpha = if (engine.invulnTimer > 0f && ((timeSec * 20f).toInt() % 2 == 0) && !engine.isDead) 0.55f else 1f
       val isAttack = engine.playerState in setOf(PlayerState.ATTACK_1, PlayerState.ATTACK_2, PlayerState.ATTACK_3, PlayerState.HEAVY_ATTACK, PlayerState.AIR_KICK, PlayerState.SLIDE_ATTACK)
 
       // Parry Shockwave Ring
       if (engine.playerState == PlayerState.PARRY) {
         val center = project(engine.px, engine.py + 1.05f, 0f)
-        val pProgress = (engine.animTime / 0.22f).coerceIn(0f, 1f)
+        val pProgress = if (engine.stateDuration > 0.0001f) engine.stateProgress else (engine.animTime / 0.22f).coerceIn(0f, 1f)
         drawCircle(
           Color(0xFF22D3EE).copy(alpha = (1f - pProgress) * 0.75f),
           radius = (0.5f + pProgress * 1.4f) * ppm,
@@ -409,13 +433,14 @@ object WorldRenderer {
         timeSec = timeSec,
       )
 
-      // Weapon Slash Arc Trail VFX during melee strikes
-      if (isAttack && engine.animTime in 0.03f..0.28f) {
+      // Weapon Slash Arc Trail VFX synced to normalized attack progress
+      val atkProg = if (engine.stateDuration > 0.0001f) engine.stateProgress else (engine.animTime / 0.28f).coerceIn(0f, 1f)
+      if (isAttack && atkProg in 0.16f..0.78f) {
         val dir = if (engine.facingRight) 1f else -1f
         val p0 = project(engine.px + dir * 0.25f, engine.py + 1.55f, 0f)
         val p1 = project(engine.px + dir * (equipped.reachMeters * 0.85f), engine.py + 1.05f, 0f)
         val p2 = project(engine.px + dir * 0.35f, engine.py + 0.52f, 0f)
-        val slashAlpha = (1f - (engine.animTime / 0.28f)).coerceIn(0.15f, 0.85f)
+        val slashAlpha = (1f - ((atkProg - 0.16f) / 0.62f)).coerceIn(0.15f, 0.85f)
         slashPath.reset()
         slashPath.moveTo(p0.x, p0.y)
         slashPath.quadraticTo(p1.x, p1.y, p2.x, p2.y)

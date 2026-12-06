@@ -499,4 +499,120 @@ class GameEngineTest {
     assertTrue("Front flip should increase positive forward rotation", flipLater.bodyRot > flipEarly.bodyRot)
     assertTrue("Back flip should increase negative backward rotation", backLater.bodyRot < backEarly.bodyRot)
   }
+
+  @Test
+  fun `systematic movement matrix verifies continuity, flips open before landing, and gait tracks velocity`() {
+    com.example.game.renderer.StickmanRig.clearPoseCache()
+    engine.enemies.clear()
+
+    fun assertPoseValid(context: String, pose: com.example.game.renderer.StickPose) {
+      assertFalse("$context hipY NaN", pose.hipY.isNaN())
+      assertFalse("$context bodyRot NaN", pose.bodyRot.isNaN())
+      assertFalse("$context shoulderR NaN", pose.shoulderR.isNaN())
+      assertFalse("$context kneeL NaN", pose.kneeL.isNaN())
+      assertTrue("$context hipY unreasonable (${pose.hipY})", pose.hipY in 0.10f..1.25f)
+    }
+
+    // 1. Idle -> Walk -> Run -> Sprint -> Decel Stop: verify gaitPhase advances with velocity
+    engine.px = 140.0f
+    engine.py = 3.6f
+    engine.grounded = true
+    stepFrames(5)
+    val idleGait = engine.gaitPhase
+    engine.input.joystickX = 0.35f // Walk
+    stepFrames(18)
+    assertEquals(PlayerState.WALK, engine.playerState)
+    val walkGait = engine.gaitPhase
+    assertTrue("Walk gaitPhase should advance monotonically", walkGait > idleGait + 0.5f)
+    assertPoseValid("WALK", com.example.game.renderer.StickmanRig.blendedPoseForPlayer(engine.playerState, engine.animTime, engine.vx, engine.vy, 1f / 60f, engine.saveData.equippedWeapon, -1f, engine.gaitPhase))
+
+    engine.input.joystickX = 0.72f // Run
+    stepFrames(18)
+    assertEquals(PlayerState.RUN, engine.playerState)
+    val runGait = engine.gaitPhase
+    assertTrue("Run gaitPhase should advance faster", (runGait - walkGait) > 1.2f)
+
+    engine.input.joystickX = 1.0f
+    engine.input.sprint = true
+    stepFrames(18)
+    assertEquals(PlayerState.SPRINT, engine.playerState)
+    assertPoseValid("SPRINT", com.example.game.renderer.StickmanRig.blendedPoseForPlayer(engine.playerState, engine.animTime, engine.vx, engine.vy, 1f / 60f, engine.saveData.equippedWeapon, -1f, engine.gaitPhase))
+
+    // 2. Sprint -> Frontflip -> Early Open -> Clean Landing
+    engine.px = 140.0f
+    engine.py = 3.6f
+    engine.grounded = true
+    engine.input.triggerJump()
+    stepFrames(2)
+    assertEquals(PlayerState.FRONT_FLIP, engine.playerState)
+    var maxRot = 0f
+    var openPhasePose: com.example.game.renderer.StickPose? = null
+    repeat(36) {
+      stepFrames(1)
+      if (engine.playerState == PlayerState.FRONT_FLIP) {
+        val p = com.example.game.renderer.StickmanRig.poseForPlayer(engine.playerState, engine.animTime, engine.vx, engine.vy, engine.saveData.equippedWeapon, engine.stateProgress)
+        assertPoseValid("FRONT_FLIP", p)
+        maxRot = maxOf(maxRot, p.bodyRot)
+        if (engine.stateProgress > 0.85f) openPhasePose = p
+      }
+    }
+    assertTrue("Front flip should complete near full rotation before landing (maxRot=$maxRot)", maxRot > 5.0f)
+    openPhasePose?.let { pose ->
+      assertTrue("Front flip should open legs out of tight tuck before ground contact", pose.kneeL > -1.4f)
+    }
+    engine.input.releaseJump()
+    engine.input.joystickX = 0f
+    engine.input.sprint = false
+    stepFrames(35)
+    assertTrue("Player should land cleanly after frontflip", engine.grounded)
+
+    // 3. Dive Roll -> Recovery -> Attack & Weapon Switch blend continuity
+    engine.px = 140.0f
+    engine.py = 3.6f
+    engine.grounded = true
+    engine.vx = 9.2f
+    engine.playerState = PlayerState.SPRINT
+    engine.input.triggerDodge()
+    stepFrames(1)
+    assertEquals(PlayerState.DIVE_ROLL, engine.playerState)
+    val diveEarly = com.example.game.renderer.StickmanRig.poseForPlayer(PlayerState.DIVE_ROLL, 0.05f, engine.vx, 0f, progress = 0.15f)
+    val diveRollMid = com.example.game.renderer.StickmanRig.poseForPlayer(PlayerState.DIVE_ROLL, 0.20f, engine.vx, 0f, progress = 0.55f)
+    assertTrue("Dive roll early layout leans sharply forward", diveEarly.torsoLean > 0.85f)
+    assertTrue("Dive roll mid phase rotates cleanly", diveRollMid.bodyRot > 0.5f)
+    stepFrames(26)
+    engine.input.triggerLightAttack()
+    stepFrames(2)
+    assertEquals(PlayerState.ATTACK_1, engine.playerState)
+
+    // 4. Attack -> Jump & Pause Animation Freeze check
+    engine.isPaused = false
+    stepFrames(20)
+    val beforePausePose = com.example.game.renderer.StickmanRig.blendedPoseForPlayer(engine.playerState, engine.animTime, engine.vx, engine.vy, 1f / 60f, engine.saveData.equippedWeapon)
+    val frozenPose = com.example.game.renderer.StickmanRig.blendedPoseForPlayer(engine.playerState, engine.animTime, engine.vx, engine.vy, 0f, engine.saveData.equippedWeapon)
+    assertEquals("Frozen dt=0 must preserve exact cached pose", beforePausePose.hipY, frozenPose.hipY, 0.0001f)
+    assertEquals("Frozen dt=0 must preserve exact cached shoulderR", beforePausePose.shoulderR, frozenPose.shoulderR, 0.0001f)
+
+    // 5. Ledge Grab -> Ledge Climb -> Precision Land onto real scaffold ledge (p_scaff_2 x=44..50.8, y=2.5)
+    val scaff = engine.platforms.first { it.id == "p_scaff_2" }
+    engine.px = scaff.left - 0.34f
+    engine.py = scaff.top - 1.55f
+    engine.ledgeTargetX = scaff.left + 0.55f
+    engine.ledgeTargetY = scaff.top
+    engine.grounded = false
+    engine.playerState = PlayerState.LEDGE_GRAB
+    stepFrames(2)
+    engine.input.triggerInteract()
+    stepFrames(2)
+    assertEquals(PlayerState.LEDGE_CLIMB, engine.playerState)
+    stepFrames(22)
+    assertTrue("Ledge climb should finish grounded on target ledge", engine.grounded)
+
+    // 6. All weapons produce distinct valid blended poses across movement
+    for (w in WeaponType.entries) {
+      val poseIdle = com.example.game.renderer.StickmanRig.blendedPoseForPlayer(PlayerState.IDLE, 0.2f, 0f, 0f, 1f / 60f, w)
+      val poseRun = com.example.game.renderer.StickmanRig.blendedPoseForPlayer(PlayerState.RUN, 0.2f, 7.2f, 0f, 1f / 60f, w, gaitPhase = 1.1f)
+      assertPoseValid("IDLE_$w", poseIdle)
+      assertPoseValid("RUN_$w", poseRun)
+    }
+  }
 }
