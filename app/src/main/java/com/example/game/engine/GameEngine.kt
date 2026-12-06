@@ -45,6 +45,10 @@ import com.example.game.model.WeaponType
 import com.example.game.model.WorldProp
 import com.example.game.physics.CollisionSystem
 import com.example.game.physics.PhysicsConfig
+import com.example.game.physics.ObstacleClass
+import com.example.game.physics.TraversalAction
+import com.example.game.physics.TraversalController
+import com.example.game.physics.TraversalInput
 import com.example.game.renderer.StickmanRig
 import kotlin.math.PI
 import kotlin.math.abs
@@ -1494,6 +1498,22 @@ class GameEngine(
       if (nearbyVault != null && grounded) {
         val dir = if ((nearbyVault.x + nearbyVault.width * 0.5f) >= px) 1f else -1f
         facingRight = dir > 0f
+        val obstacleClass = when {
+          nearbyVault.kind == ObstacleKind.HIGH_CLIMB_BLOCK -> ObstacleClass.TALL_WALL
+          nearbyVault.height <= 0.75f -> ObstacleClass.LOW_BARRIER
+          nearbyVault.height <= 1.15f -> ObstacleClass.WAIST_HIGH
+          else -> ObstacleClass.CHEST_HIGH
+        }
+        val selectedTraversal = TraversalController.selectAction(
+          TraversalInput(
+            moveX = moveDir,
+            sprintHeld = input.sprint,
+            jumpPressed = input.jumpBufferedTimer > 0f,
+            grounded = grounded,
+            obstacle = obstacleClass,
+          ),
+          speed = abs(vx),
+        )
         if (nearbyVault.kind == ObstacleKind.HIGH_CLIMB_BLOCK) {
           val climbX = (nearbyVault.x + nearbyVault.width * 0.5f).coerceIn(minX, maxX)
           val climbY = nearbyVault.y + nearbyVault.height
@@ -1512,8 +1532,11 @@ class GameEngine(
             addCallout(px, py + 2.0f, "CLIMB +65", 0xFF22D3EE)
             return
           }
-        } else if (hasVaultClearance(nearbyVault, dir)) {
-          val isKongVault = nearbyVault.height > 1.15f
+        } else if (
+          (selectedTraversal == TraversalAction.VAULT || selectedTraversal == TraversalAction.KONG_VAULT) &&
+          hasVaultClearance(nearbyVault, dir)
+        ) {
+          val isKongVault = selectedTraversal == TraversalAction.KONG_VAULT
           val reqHeight = maxOf(
             if (isKongVault) PhysicsConfig.JUMP_HEIGHT_KONG_VAULT else PhysicsConfig.JUMP_HEIGHT_VAULT,
             (nearbyVault.y + nearbyVault.height - py) + 0.10f,
