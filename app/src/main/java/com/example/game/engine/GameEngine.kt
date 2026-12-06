@@ -1,0 +1,2300 @@
+package com.example.game.engine
+
+import com.example.game.audio.SfxType
+import com.example.game.audio.SoundEngine
+import com.example.game.data.LevelData
+import com.example.game.data.SaveManager
+import com.example.game.model.ChapterMeta
+import com.example.game.model.ChapterThemeColors
+import com.example.game.model.Checkpoint
+import com.example.game.model.Collectible
+import com.example.game.model.CollectibleKind
+import com.example.game.model.Enemy
+import com.example.game.model.EnemyAIState
+import com.example.game.model.EnemyType
+import com.example.game.model.FloatingCallout
+import com.example.game.model.HudSnapshot
+import com.example.game.model.MissionObjective
+import com.example.game.model.MotionTrailSample
+import com.example.game.model.Obstacle
+import com.example.game.model.ObstacleKind
+import com.example.game.model.Particle
+import com.example.game.model.Platform
+import com.example.game.model.PlatformKind
+import com.example.game.model.PlayerState
+import com.example.game.model.Projectile
+import com.example.game.model.SaveData
+import com.example.game.model.TutorialPrompt
+import com.example.game.model.WeaponType
+import com.example.game.model.WorldProp
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
+
+class InputState {
+  @Volatile var moveLeft = false
+  @Volatile var moveRight = false
+  @Volatile var joystickX = 0f // -1f..1f analog horizontal axis
+  @Volatile var joystickY = 0f // -1f (up) .. +1f (down)
+  @Volatile var sprint = false
+  @Volatile var crouch = false
+  @Volatile var jumpHeld = false
+  @Volatile var blockHeld = false
+
+  @Volatile var jumpBufferedTimer = 0f
+  @Volatile var parkourPressed = false
+  @Volatile var interactPressed = false
+  @Volatile var lightAttackPressed = false
+  @Volatile var heavyAttackPressed = false
+  @Volatile var dodgePressed = false
+  @Volatile var weaponActionPressed = false
+  @Volatile var throwPressed = false
+  @Volatile var blockJustPressed = false
+
+  fun effectiveMoveX(): Float {
+    val digital = (if (moveRight) 1f else 0f) - (if (moveLeft) 1f else 0f)
+    return if (abs(joystickX) > 0.08f) joystickX.coerceIn(-1f, 1f) else digital
+  }
+
+  fun isCrouchOrDown(): Boolean = crouch || joystickY > 0.55f
+
+  fun isClimbUpHeld(): Boolean = jumpHeld || joystickY < -0.45f
+
+  fun triggerJump() {
+    jumpHeld = true
+    jumpBufferedTimer = 0.16f
+  }
+
+  fun releaseJump() {
+    jumpHeld = false
+  }
+
+  fun triggerParkour() {
+    parkourPressed = true
+  }
+
+  fun triggerInteract() {
+    interactPressed = true
+  }
+
+  fun triggerLightAttack() {
+    lightAttackPressed = true
+  }
+
+  fun triggerHeavyAttack() {
+    heavyAttackPressed = true
+  }
+
+  fun triggerDodge() {
+    dodgePressed = true
+  }
+
+  fun triggerWeaponAction() {
+    weaponActionPressed = true
+  }
+
+  fun triggerThrow() {
+    throwPressed = true
+  }
+
+  fun triggerBlockStart() {
+    if (!blockHeld) blockJustPressed = true
+    blockHeld = true
+  }
+
+  fun triggerBlockEnd() {
+    blockHeld = false
+  }
+
+  fun resetAll() {
+    moveLeft = false
+    moveRight = false
+    joystickX = 0f
+    joystickY = 0f
+    sprint = false
+    crouch = false
+    jumpHeld = false
+    blockHeld = false
+    jumpBufferedTimer = 0f
+    parkourPressed = false
+    interactPressed = false
+    lightAttackPressed = false
+    heavyAttackPressed = false
+    dodgePressed = false
+    weaponActionPressed = false
+    throwPressed = false
+    blockJustPressed = false
+  }
+}
+
+class GameEngine(
+  private val saveManager: SaveManager,
+  val sound: SoundEngine,
+) {
+  var saveData: SaveData = saveManager.load()
+    private set
+
+  val input = InputState()
+
+  // World collections
+  var platforms: MutableList<Platform> = mutableListOf()
+    private set
+  var obstacles: MutableList<Obstacle> = mutableListOf()
+    private set
+  var props: List<WorldProp> = emptyList()
+    private set
+  var checkpoints: MutableList<Checkpoint> = mutableListOf()
+    private set
+  var collectibles: MutableList<Collectible> = mutableListOf()
+    private set
+  var enemies: MutableList<Enemy> = mutableListOf()
+    private set
+  var tutorials: List<TutorialPrompt> = emptyList()
+    private set
+
+  val particles = mutableListOf<Particle>()
+  val motionTrails = mutableListOf<MotionTrailSample>()
+  val callouts = mutableListOf<FloatingCallout>()
+  val projectiles = mutableListOf<Projectile>()
+
+  // Chapter context
+  var currentChapter = 1
+    private set
+  var currentChapterMeta: ChapterMeta = LevelData.chapters.first()
+    private set
+  var currentChapterTheme: ChapterThemeColors = LevelData.chapters.first().theme
+    private set
+  var introSlides: List<Pair<String, String>> = emptyList()
+    private set
+
+  // Level boundaries & spawn
+  var spawnX = 2f
+  var spawnY = 0.1f
+  var exitX = 158f
+  var exitY = 3.6f
+  var minX = -3f
+  var maxX = 165f
+  var deathY = -12f
+
+  // Player state
+  var px = 2f
+  var py = 0.1f
+  var vx = 0f
+  var vy = 0f
+  var facingRight = true
+  var playerState = PlayerState.IDLE
+  var animTime = 0f
+  var stateTimer = 0f
+  var grounded = false
+  var coyoteTimer = 0f
+  var wallContactDir = 0
+  private var wallCoyoteTimer = 0f
+  private var lastWallContactDir = 0
+  var airJumpsUsed = 0
+  var footstepTimer = 0f
+  var ladderStepTimer = 0f
+  var trailTimer = 0f
+  var invulnTimer = 0f
+  var parryWindowTimer = 0f
+  var hitStopTimer = 0f
+  var dropThroughTimer = 0f
+  var ledgeTargetY = 0f
+  var ledgeTargetX = 0f
+
+  // Player stats, energy ammo & throwables
+  var hp = 100f
+  var maxHp = 100f
+  var stamina = 100f
+  var maxStamina = 100f
+  var energyAmmo = 4
+  val energyMaxAmmo = 4
+  var throwableAmmo = 3
+  val throwableMaxAmmo = 3
+  private var energyRechargeTimer = 0f
+  var comboCount = 0
+  var comboResetTimer = 0f
+  var score = 0
+  var parkourScore = 0
+  var elapsedSeconds = 0f
+  var isPaused = false
+  var isDead = false
+  var isVictory = false
+  var bossDefeated = false
+  var hapticPulseId = 0
+    private set
+
+  // Story intro sequence
+  var introActive = false
+  var introStep = 0
+
+  // Combat state
+  private var attackChainIndex = 0
+  private var comboWindowTimer = 0f
+  private var attackDealtHit = false
+  private var attackQueued = false
+
+  // Camera state
+  var camX = 2f
+  var camY = 2.4f
+  var camZoom = 1.0f
+  private var camVelX = 0f
+  private var camVelY = 0f
+  private var camZoomVel = 0f
+  private var camLeadOffset = 1.8f
+  var camShake = 0f
+
+  // Notices
+  private var checkpointNotice: String? = null
+  private var checkpointNoticeTimer = 0f
+  private var storyNotice: String? = null
+  private var storyNoticeTimer = 0f
+  private var worldTime = 0f
+
+  init {
+    applyAudioFromSettings()
+  }
+
+  private fun triggerHaptic() {
+    hapticPulseId++
+  }
+
+  fun applyAudioFromSettings() {
+    val master = saveData.settings.masterVolume
+    sound.sfxVolume = saveData.settings.sfxVolume * master
+    sound.musicVolume = saveData.settings.musicVolume * master
+  }
+
+  fun advanceIntro() {
+    if (!introActive) return
+    sound.play(SfxType.UI_CLICK)
+    val maxStep = (introSlides.size - 1).coerceAtLeast(0)
+    if (introStep < maxStep) {
+      introStep++
+    } else {
+      introActive = false
+    }
+  }
+
+  fun skipIntro() {
+    if (!introActive) return
+    sound.play(SfxType.UI_CLICK)
+    introActive = false
+  }
+
+  fun startNewChapter1(fromCheckpoint: Boolean = false) {
+    startChapter(1, fromCheckpoint)
+  }
+
+  fun startChapter(chapterIndex: Int = 1, fromCheckpoint: Boolean = false) {
+    saveData = saveManager.load()
+    applyAudioFromSettings()
+    val idx = chapterIndex.coerceIn(1, LevelData.chapters.size)
+    currentChapter = idx
+    currentChapterMeta = LevelData.chapters[idx - 1]
+    currentChapterTheme = currentChapterMeta.theme
+
+    val bp = LevelData.buildChapter(idx, saveData.collectedIds)
+    platforms = bp.platforms.toMutableList()
+    obstacles = bp.obstacles.toMutableList()
+    props = bp.props
+    checkpoints = bp.checkpoints.toMutableList()
+    collectibles = bp.collectibles.toMutableList()
+    enemies = bp.enemies.toMutableList()
+    tutorials = bp.tutorials
+    introSlides = bp.introSlides
+    exitX = bp.exitX
+    exitY = bp.exitY
+    minX = bp.minX
+    maxX = bp.maxX
+    deathY = bp.deathY
+
+    spawnX = bp.spawnX
+    spawnY = bp.spawnY
+    if (fromCheckpoint && saveData.lastCheckpointId.isNotEmpty() && saveData.currentChapter == idx) {
+      val cp = checkpoints.find { it.id == saveData.lastCheckpointId }
+      if (cp != null) {
+        cp.activated = true
+        spawnX = cp.x
+        spawnY = cp.y + 0.1f
+      }
+      introActive = false
+    } else {
+      saveData = saveData.copy(hasActiveRun = true, currentChapter = idx, lastCheckpointId = "")
+      saveManager.save(saveData)
+      introActive = true
+      introStep = 0
+    }
+
+    resetPlayerAtSpawn(fullReset = true)
+    elapsedSeconds = 0f
+    score = 0
+    parkourScore = 0
+    bossDefeated = false
+    isVictory = false
+    isPaused = false
+  }
+
+  fun respawnAtCheckpoint() {
+    resetPlayerAtSpawn(fullReset = false)
+    isPaused = false
+  }
+
+  private fun resetPlayerAtSpawn(fullReset: Boolean) {
+    val upg = saveData.upgrades
+    maxHp = 100f + upg.healthLevel * 20f
+    maxStamina = 100f + upg.speedLevel * 10f
+    hp = maxHp
+    stamina = maxStamina
+    energyAmmo = energyMaxAmmo
+    throwableAmmo = throwableMaxAmmo
+    energyRechargeTimer = 0f
+    px = spawnX
+    py = spawnY
+    vx = 0f
+    vy = 0f
+    facingRight = true
+    playerState = PlayerState.IDLE
+    animTime = 0f
+    stateTimer = 0f
+    grounded = false
+    coyoteTimer = 0f
+    wallContactDir = 0
+    wallCoyoteTimer = 0f
+    lastWallContactDir = 0
+    airJumpsUsed = 0
+    invulnTimer = 0.6f
+    parryWindowTimer = 0f
+    hitStopTimer = 0f
+    dropThroughTimer = 0f
+    comboCount = 0
+    comboResetTimer = 0f
+    isDead = false
+    camLeadOffset = if (facingRight) 1.75f else -1.75f
+    camX = px + camLeadOffset
+    camY = py + 1.15f
+    camZoom = 1.0f
+    camVelX = 0f
+    camVelY = 0f
+    camZoomVel = 0f
+    camShake = 0f
+    particles.clear()
+    motionTrails.clear()
+    callouts.clear()
+    projectiles.clear()
+    input.resetAll()
+
+    val bp = LevelData.buildChapter(currentChapter, saveData.collectedIds)
+    if (fullReset) {
+      obstacles = bp.obstacles.toMutableList()
+      enemies = bp.enemies.toMutableList()
+    } else {
+      val bossBp = bp.enemies.firstOrNull { it.type.isBoss }
+      enemies.forEach { e ->
+        if (e.type.isBoss && !bossDefeated && bossBp != null) {
+          e.hp = e.type.maxHp
+          e.bossPhase = 1
+          e.aiState = EnemyAIState.PATROL
+          e.x = bossBp.x
+          e.y = bossBp.y
+        }
+      }
+    }
+  }
+
+  fun cycleWeapon() {
+    val unlocked = saveData.unlockedWeapons.toList().sortedBy { it.ordinal }
+    if (unlocked.size <= 1) return
+    val idx = unlocked.indexOf(saveData.equippedWeapon)
+    val next = unlocked[(idx + 1) % unlocked.size]
+    equipWeapon(next)
+    addCallout(px, py + 2.1f, next.displayName.uppercase(), next.trailHex)
+  }
+
+  fun equipWeapon(weapon: WeaponType): Boolean {
+    if (weapon !in saveData.unlockedWeapons) return false
+    if (saveData.equippedWeapon == weapon) return true
+    saveData = saveData.copy(equippedWeapon = weapon)
+    saveManager.save(saveData)
+    sound.play(SfxType.COLLECT)
+    return true
+  }
+
+  fun updateSettings(transform: (com.example.game.model.GameSettings) -> com.example.game.model.GameSettings) {
+    saveData = saveData.copy(settings = transform(saveData.settings))
+    applyAudioFromSettings()
+    saveManager.save(saveData)
+  }
+
+  fun purchaseUpgrade(kind: String): Boolean {
+    val u = saveData.upgrades
+    if (u.tokens <= 0) return false
+    val next =
+      when (kind) {
+        "speed" -> if (u.speedLevel < 4) u.copy(tokens = u.tokens - 1, speedLevel = u.speedLevel + 1) else return false
+        "jump" -> if (u.jumpLevel < 4) u.copy(tokens = u.tokens - 1, jumpLevel = u.jumpLevel + 1) else return false
+        "attack" -> if (u.attackLevel < 4) u.copy(tokens = u.tokens - 1, attackLevel = u.attackLevel + 1) else return false
+        "parry" -> if (u.parryLevel < 4) u.copy(tokens = u.tokens - 1, parryLevel = u.parryLevel + 1) else return false
+        "defense" -> if (u.defenseLevel < 4) u.copy(tokens = u.tokens - 1, defenseLevel = u.defenseLevel + 1) else return false
+        "health" -> if (u.healthLevel < 4) u.copy(tokens = u.tokens - 1, healthLevel = u.healthLevel + 1) else return false
+        "double_jump" -> if (!u.doubleJumpUnlocked) u.copy(tokens = u.tokens - 1, doubleJumpUnlocked = true) else return false
+        else -> return false
+      }
+    saveData = saveData.copy(upgrades = next)
+    saveManager.save(saveData)
+    maxHp = 100f + next.healthLevel * 20f
+    hp = minOf(maxHp, hp + 20f)
+    return true
+  }
+
+  fun step(rawDt: Float) {
+    if (isPaused) return
+    val dt = rawDt.coerceIn(0.001f, 0.033f)
+    worldTime += dt
+
+    if (hitStopTimer > 0f) {
+      hitStopTimer = (hitStopTimer - dt).coerceAtLeast(0f)
+      updateParticlesAndTrails(dt * 0.35f)
+      updateCamera(dt)
+      return
+    }
+
+    if (!isDead && !isVictory && !introActive) {
+      elapsedSeconds += dt
+    }
+
+    // Energy weapon ammo recharge
+    if (energyAmmo < energyMaxAmmo) {
+      energyRechargeTimer += dt
+      if (energyRechargeTimer >= 2.2f) {
+        energyRechargeTimer = 0f
+        energyAmmo++
+      }
+    }
+
+    // Update moving platforms
+    for (i in platforms.indices) {
+      val p = platforms[i]
+      if (p.kind == PlatformKind.CRANE_MOVING) {
+        val nx = p.baseX + sin(worldTime * p.moveSpeed) * p.moveAmpX
+        val ny = p.baseY + cos(worldTime * p.moveSpeed * 0.8f) * p.moveAmpY
+        val dx = nx - p.x
+        val dy = ny - p.y
+        if (grounded && px in (p.x - 0.3f)..(p.x + p.width + 0.3f) && abs(py - p.top) < 0.18f) {
+          px += dx
+          py += dy
+        }
+        platforms[i] = p.copy(x = nx, y = ny)
+      }
+    }
+
+    // Timers
+    if (input.jumpBufferedTimer > 0f) input.jumpBufferedTimer = (input.jumpBufferedTimer - dt).coerceAtLeast(0f)
+    if (wallCoyoteTimer > 0f) wallCoyoteTimer = (wallCoyoteTimer - dt).coerceAtLeast(0f)
+    if (invulnTimer > 0f) invulnTimer = (invulnTimer - dt).coerceAtLeast(0f)
+    if (parryWindowTimer > 0f) parryWindowTimer = (parryWindowTimer - dt).coerceAtLeast(0f)
+    if (comboWindowTimer > 0f) comboWindowTimer = (comboWindowTimer - dt).coerceAtLeast(0f)
+    if (dropThroughTimer > 0f) dropThroughTimer = (dropThroughTimer - dt).coerceAtLeast(0f)
+    if (comboResetTimer > 0f) {
+      comboResetTimer -= dt
+      if (comboResetTimer <= 0f) comboCount = 0
+    }
+    if (checkpointNoticeTimer > 0f) {
+      checkpointNoticeTimer -= dt
+      if (checkpointNoticeTimer <= 0f) checkpointNotice = null
+    }
+    if (storyNoticeTimer > 0f) {
+      storyNoticeTimer -= dt
+      if (storyNoticeTimer <= 0f) storyNotice = null
+    }
+
+    if (!isDead && !isVictory && !introActive) {
+      updatePlayer(dt)
+      updateProjectiles(dt)
+      updateEnemies(dt)
+      checkCheckpointsAndCollectibles()
+      checkExit()
+    } else {
+      animTime += dt
+      if (!grounded && !introActive) {
+        vy += -28f * dt
+        py += vy * dt
+        resolveVerticalPlatforms(prevY = py - vy * dt)
+      }
+    }
+
+    updateParticlesAndTrails(dt)
+    updateCamera(dt)
+
+    // Consume one-frame input flags
+    input.parkourPressed = false
+    input.interactPressed = false
+    input.lightAttackPressed = false
+    input.heavyAttackPressed = false
+    input.dodgePressed = false
+    input.weaponActionPressed = false
+    input.throwPressed = false
+    input.blockJustPressed = false
+  }
+
+  private fun updatePlayer(dt: Float) {
+    animTime += dt
+    val upg = saveData.upgrades
+    val diff = saveData.settings.difficulty
+    val sens = saveData.settings.controlSensitivity
+
+    val regenRate = if (playerState == PlayerState.BLOCK) 8f else 24f * diff.playerRecoveryMult
+    if (playerState !in setOf(PlayerState.SPRINT, PlayerState.SLIDE, PlayerState.HEAVY_ATTACK, PlayerState.DODGE, PlayerState.DIVE_ROLL)) {
+      stamina = (stamina + regenRate * dt).coerceAtMost(maxStamina)
+    }
+
+    val moveDir = input.effectiveMoveX()
+    val speedMult = 1f + upg.speedLevel * 0.08f
+    val jumpMult = 1f + upg.jumpLevel * 0.06f
+    val overheadBlocked = isOverheadBlocked()
+
+    // Weapon action button: fire Energy Bolt if Energy Weapon is equipped & has ammo, else cycle weapon
+    if (input.weaponActionPressed) {
+      if (saveData.equippedWeapon.isRangedCapable && energyAmmo > 0 && stamina >= 10f) {
+        energyAmmo--
+        stamina -= 10f
+        val dir = if (facingRight) 1f else -1f
+        projectiles.add(
+          Projectile(
+            x = px + dir * 0.7f,
+            y = py + 1.15f,
+            vx = dir * 18.5f,
+            vy = 0f,
+            damage = 24f * (1f + upg.attackLevel * 0.16f),
+            colorHex = WeaponType.ENERGY_WEAPON.trailHex,
+          )
+        )
+        playerState = PlayerState.ENERGY_SHOT
+        stateTimer = 0.24f
+        animTime = 0f
+        sound.play(SfxType.ENERGY_SHOT)
+        spawnSparks(px + dir * 0.65f, py + 1.15f, 8, WeaponType.ENERGY_WEAPON.trailHex)
+      } else {
+        cycleWeapon()
+      }
+    }
+
+    // Throwable explosive/shock charge
+    if (input.throwPressed && throwableAmmo > 0 && stamina >= 8f && playerState !in setOf(PlayerState.HIT_REACTION, PlayerState.DEATH)) {
+      throwableAmmo--
+      stamina -= 8f
+      val dir = if (facingRight) 1f else -1f
+      projectiles.add(
+        Projectile(
+          x = px + dir * 0.55f,
+          y = py + 1.28f,
+          vx = dir * 11.2f,
+          vy = 5.8f,
+          damage = 46f * (1f + upg.attackLevel * 0.14f),
+          colorHex = 0xFFF59E0B,
+          life = 1.6f,
+          fromPlayer = true,
+          isThrowable = true,
+          explosionRadius = 3.8f,
+        )
+      )
+      playerState = PlayerState.THROW_GRENADE
+      stateTimer = 0.24f
+      animTime = 0f
+      sound.play(SfxType.SWING)
+    }
+
+    // Handle Ledge Grab state
+    if (playerState == PlayerState.LEDGE_GRAB) {
+      vx = 0f
+      vy = 0f
+      if (input.jumpBufferedTimer > 0f || input.parkourPressed || input.interactPressed || input.isClimbUpHeld()) {
+        input.jumpBufferedTimer = 0f
+        playerState = PlayerState.LEDGE_CLIMB
+        stateTimer = 0.26f
+        animTime = 0f
+        parkourScore += 60
+        score += 60
+        sound.play(SfxType.VAULT)
+        addCallout(px, py + 2.0f, "CLIMB +60", 0xFF22D3EE)
+      } else if (input.isCrouchOrDown()) {
+        playerState = PlayerState.FALLING
+        vy = -2f
+      }
+      return
+    }
+
+    // Handle Ledge Climb Pull-Up
+    if (playerState == PlayerState.LEDGE_CLIMB) {
+      stateTimer -= dt
+      px += (ledgeTargetX - px) * minOf(1f, dt * 14f)
+      py += (ledgeTargetY - py) * minOf(1f, dt * 14f)
+      if (stateTimer <= 0f) {
+        px = ledgeTargetX
+        py = ledgeTargetY
+        vy = 0f
+        grounded = true
+        playerState = if (isOverheadBlocked()) PlayerState.CROUCH else PlayerState.PRECISION_LAND
+        stateTimer = 0.14f
+        animTime = 0f
+      }
+      return
+    }
+
+    // Ladder attachment & climbing
+    val ladder = findOverlappingLadder()
+    if (playerState == PlayerState.CLIMBING) {
+      if (ladder == null) {
+        playerState = PlayerState.FALLING
+      } else {
+        px += ((ladder.x + ladder.width * 0.5f) - px) * minOf(1f, dt * 12f)
+        vx = 0f
+        val climbDir =
+          when {
+            input.joystickY < -0.35f || input.jumpHeld -> 1f
+            input.isCrouchOrDown() -> -1f
+            else -> 0f
+          }
+        vy = climbDir * 4.6f
+        py = (py + vy * dt).coerceIn(ladder.bottom, ladder.top + 0.05f)
+        if (abs(vy) > 0.5f) {
+          ladderStepTimer -= dt
+          if (ladderStepTimer <= 0f) {
+            sound.play(SfxType.LADDER_STEP)
+            ladderStepTimer = 0.24f
+          }
+        }
+        if (py >= ladder.top - 0.02f && climbDir > 0f) {
+          py = ladder.top + 0.06f
+          vy = 0f
+          grounded = true
+          playerState = PlayerState.IDLE
+        } else if (py <= ladder.bottom + 0.05f && climbDir < 0f) {
+          playerState = PlayerState.FALLING
+        } else if (input.parkourPressed || (abs(moveDir) > 0.65f && input.jumpBufferedTimer > 0f)) {
+          input.jumpBufferedTimer = 0f
+          vx = (if (moveDir != 0f) moveDir else if (facingRight) 1f else -1f) * 6.5f
+          vy = 9.5f
+          playerState = PlayerState.JUMP
+          sound.play(SfxType.JUMP)
+        }
+        return
+      }
+    } else if (ladder != null && (input.joystickY < -0.45f || input.interactPressed) && playerState !in setOf(PlayerState.ATTACK_1, PlayerState.DODGE, PlayerState.DIVE_ROLL)) {
+      playerState = PlayerState.CLIMBING
+      vx = 0f
+      vy = 0f
+      grounded = false
+      return
+    }
+
+    // Block / Parry initiation
+    if (input.blockJustPressed && grounded && !overheadBlocked && playerState !in setOf(PlayerState.HIT_REACTION, PlayerState.DEATH)) {
+      parryWindowTimer = 0.24f + upg.parryLevel * 0.04f
+      playerState = PlayerState.BLOCK
+      stateTimer = 0.2f
+    }
+
+    // Dodge / Dive Roll initiation
+    if (input.dodgePressed && stamina >= 16f && playerState !in setOf(PlayerState.DODGE, PlayerState.DIVE_ROLL, PlayerState.HIT_REACTION, PlayerState.DEATH)) {
+      stamina -= 16f
+      val dir = if (abs(moveDir) > 0.1f) (if (moveDir > 0f) 1f else -1f) else if (facingRight) 1f else -1f
+      facingRight = dir > 0f
+      val isHighMomentum = playerState == PlayerState.SPRINT || playerState == PlayerState.SLIDE || abs(vx) > 7.6f
+      if (isHighMomentum && grounded) {
+        vx = dir * 10.8f * speedMult
+        playerState = PlayerState.DIVE_ROLL
+        stateTimer = 0.36f
+        invulnTimer = 0.34f
+        parkourScore += 30
+        score += 30
+      } else {
+        vx = dir * 11.5f
+        if (!grounded) vy = maxOf(vy, 2.5f)
+        playerState = PlayerState.DODGE
+        stateTimer = 0.28f
+        invulnTimer = 0.28f
+      }
+      animTime = 0f
+      sound.play(SfxType.SLIDE)
+      spawnDust(px, py, 6)
+    }
+
+    // Slide Attack (Attack while sliding or crawling)
+    if (input.lightAttackPressed && (playerState == PlayerState.SLIDE || playerState == PlayerState.DIVE_ROLL)) {
+      playerState = PlayerState.SLIDE_ATTACK
+      stateTimer = 0.34f
+      animTime = 0f
+      attackDealtHit = false
+      vx = (if (facingRight) 1f else -1f) * 10.2f
+      sound.play(SfxType.SWING)
+    }
+
+    // Attack inputs
+    val inAttack = playerState in setOf(PlayerState.ATTACK_1, PlayerState.ATTACK_2, PlayerState.ATTACK_3, PlayerState.HEAVY_ATTACK, PlayerState.AIR_KICK, PlayerState.SLIDE_ATTACK, PlayerState.ENERGY_SHOT, PlayerState.THROW_GRENADE)
+    if (input.lightAttackPressed && inAttack) {
+      attackQueued = true
+    }
+
+    if ((input.lightAttackPressed || attackQueued) && !inAttack && !overheadBlocked && playerState !in setOf(PlayerState.HIT_REACTION, PlayerState.DODGE, PlayerState.DIVE_ROLL, PlayerState.VAULT, PlayerState.VAULT_TWO_HAND)) {
+      attackQueued = false
+      if (!grounded) {
+        if (stamina >= 10f) {
+          stamina -= 10f
+          playerState = PlayerState.AIR_KICK
+          stateTimer = 0.34f
+          animTime = 0f
+          attackDealtHit = false
+          vx = (if (facingRight) 1f else -1f) * 8.2f
+          vy = maxOf(vy, 2.0f)
+          sound.play(SfxType.SWING)
+        }
+      } else {
+        val weapon = saveData.equippedWeapon
+        if (stamina >= weapon.staminaCost * 0.6f) {
+          stamina -= weapon.staminaCost * 0.6f
+          attackChainIndex = if (comboWindowTimer > 0f) (attackChainIndex + 1) % 3 else 0
+          playerState =
+            when (attackChainIndex) {
+              0 -> PlayerState.ATTACK_1
+              1 -> PlayerState.ATTACK_2
+              else -> PlayerState.ATTACK_3
+            }
+          stateTimer = (if (attackChainIndex == 2) 0.36f else 0.25f) / weapon.speedMultiplier
+          comboWindowTimer = stateTimer + 0.34f
+          animTime = 0f
+          attackDealtHit = false
+          vx = (if (facingRight) 1f else -1f) * 3.0f
+          sound.play(SfxType.SWING)
+        }
+      }
+    }
+
+    if (input.heavyAttackPressed && !inAttack && !overheadBlocked && stamina >= 20f && playerState !in setOf(PlayerState.HIT_REACTION, PlayerState.DODGE, PlayerState.DIVE_ROLL)) {
+      stamina -= 20f
+      val weapon = saveData.equippedWeapon
+      playerState = PlayerState.HEAVY_ATTACK
+      stateTimer = 0.44f / weapon.speedMultiplier
+      animTime = 0f
+      attackDealtHit = false
+      vx = (if (facingRight) 1f else -1f) * 4.5f
+      sound.play(SfxType.SWING)
+    }
+
+    // Active attack hit detection
+    if (playerState in setOf(PlayerState.ATTACK_1, PlayerState.ATTACK_2, PlayerState.ATTACK_3, PlayerState.HEAVY_ATTACK, PlayerState.AIR_KICK, PlayerState.SLIDE_ATTACK)) {
+      val progress = 1f - (stateTimer / 0.32f).coerceIn(0f, 1f)
+      if (!attackDealtHit && progress >= 0.22f) {
+        val heavy = playerState == PlayerState.HEAVY_ATTACK || playerState == PlayerState.ATTACK_3 || playerState == PlayerState.SLIDE_ATTACK
+        performMeleeHitCheck(isHeavy = heavy, causesKnockdown = playerState == PlayerState.SLIDE_ATTACK || playerState == PlayerState.HEAVY_ATTACK)
+        attackDealtHit = true
+      }
+      if (saveData.settings.graphicsQuality.trailsEnabled && trailTimer <= 0f) {
+        trailTimer = 0.045f
+        motionTrails.add(
+          MotionTrailSample(px, py, facingRight, playerState, animTime, 0.45f, saveData.equippedWeapon.trailHex)
+        )
+      }
+    }
+
+    // Momentum-cancelable micro-states (DECEL_STOP & PIVOT_TURN)
+    if (playerState == PlayerState.DECEL_STOP && (abs(moveDir) > 0.28f || input.jumpBufferedTimer > 0f || input.parkourPressed)) {
+      playerState = PlayerState.IDLE
+      stateTimer = 0f
+    }
+
+    // Locked action states
+    val lockedState =
+      playerState in
+        setOf(
+          PlayerState.VAULT,
+          PlayerState.VAULT_TWO_HAND,
+          PlayerState.SLIDE,
+          PlayerState.SLIDE_ATTACK,
+          PlayerState.DODGE,
+          PlayerState.DIVE_ROLL,
+          PlayerState.LANDING_ROLL,
+          PlayerState.PRECISION_LAND,
+          PlayerState.HARD_RECOVERY,
+          PlayerState.DECEL_STOP,
+          PlayerState.PIVOT_TURN,
+          PlayerState.ATTACK_1,
+          PlayerState.ATTACK_2,
+          PlayerState.ATTACK_3,
+          PlayerState.HEAVY_ATTACK,
+          PlayerState.AIR_KICK,
+          PlayerState.ENERGY_SHOT,
+          PlayerState.THROW_GRENADE,
+          PlayerState.HIT_REACTION,
+          PlayerState.PARRY,
+        )
+
+    if (lockedState) {
+      stateTimer -= dt
+      if (playerState == PlayerState.SLIDE || playerState == PlayerState.SLIDE_ATTACK) {
+        vx *= (1f - 1.5f * dt)
+      } else if (playerState == PlayerState.VAULT || playerState == PlayerState.VAULT_TWO_HAND) {
+        val vMult = if (playerState == PlayerState.VAULT) 9.1f else 7.8f
+        vx = (if (facingRight) 1f else -1f) * vMult * speedMult
+      } else if (playerState == PlayerState.LANDING_ROLL || playerState == PlayerState.DIVE_ROLL) {
+        if (abs(moveDir) > 0.2f) {
+          val dir = if (moveDir > 0f) 1f else -1f
+          vx = dir * maxOf(abs(vx), 8.2f * speedMult)
+        } else {
+          vx *= (1f - 1.2f * dt)
+        }
+      } else if (playerState == PlayerState.DECEL_STOP || playerState == PlayerState.HARD_RECOVERY || playerState == PlayerState.PRECISION_LAND) {
+        vx *= (1f - 9f * dt)
+      }
+      if (stateTimer <= 0f) {
+        val stayLow = isOverheadBlocked()
+        playerState =
+          when {
+            !grounded -> PlayerState.FALLING
+            stayLow && abs(moveDir) > 0.1f -> PlayerState.CRAWL
+            stayLow -> PlayerState.CROUCH
+            (playerState == PlayerState.LANDING_ROLL || playerState == PlayerState.DIVE_ROLL || playerState == PlayerState.VAULT) && abs(moveDir) > 0.6f -> {
+              vx = (if (moveDir > 0f) 1f else -1f) * 9.0f * speedMult
+              PlayerState.SPRINT
+            }
+            else -> PlayerState.IDLE
+          }
+        if (attackQueued && grounded && !stayLow) {
+          attackQueued = false
+          val weapon = saveData.equippedWeapon
+          attackChainIndex = (attackChainIndex + 1) % 3
+          playerState =
+            when (attackChainIndex) {
+              0 -> PlayerState.ATTACK_1
+              1 -> PlayerState.ATTACK_2
+              else -> PlayerState.ATTACK_3
+            }
+          stateTimer = (if (attackChainIndex == 2) 0.36f else 0.25f) / weapon.speedMultiplier
+          comboWindowTimer = stateTimer + 0.34f
+          animTime = 0f
+          attackDealtHit = false
+          vx = (if (facingRight) 1f else -1f) * 3.2f
+          sound.play(SfxType.SWING)
+        }
+      }
+    }
+
+    // Parkour / Interact triggers: Height-aware Vault, Two-Hand Kong Vault, High Climb, or Slide
+    if ((input.parkourPressed || input.interactPressed) && !lockedState && !overheadBlocked) {
+      val nearbyVault = findNearbyVaultObstacle()
+      if (nearbyVault != null && grounded) {
+        val dir = if ((nearbyVault.x + nearbyVault.width * 0.5f) >= px) 1f else -1f
+        facingRight = dir > 0f
+        if (nearbyVault.kind == ObstacleKind.HIGH_CLIMB_BLOCK) {
+          ledgeTargetX = nearbyVault.x + nearbyVault.width * 0.5f
+          ledgeTargetY = nearbyVault.y + nearbyVault.height
+          playerState = PlayerState.LEDGE_CLIMB
+          stateTimer = 0.28f
+          animTime = 0f
+          parkourScore += 65
+          score += 65
+          sound.play(SfxType.VAULT)
+          addCallout(px, py + 2.0f, "CLIMB +65", 0xFF22D3EE)
+        } else if (hasVaultClearance(nearbyVault, dir)) {
+          val isKongVault = nearbyVault.height > 1.15f
+          playerState = if (isKongVault) PlayerState.VAULT_TWO_HAND else PlayerState.VAULT
+          stateTimer = if (isKongVault) 0.38f else 0.34f
+          animTime = 0f
+          vy = if (isKongVault) 6.2f else 5.4f
+          vx = dir * (if (isKongVault) 7.8f else 9.0f) * speedMult
+          grounded = false
+          parkourScore += if (isKongVault) 60 else 50
+          score += if (isKongVault) 60 else 50
+          sound.play(SfxType.VAULT)
+          addCallout(px, py + 1.9f, if (isKongVault) "KONG VAULT +60" else "VAULT +50", 0xFF22D3EE)
+        }
+      } else if (grounded && (abs(vx) > 2.0f || abs(moveDir) > 0.2f)) {
+        if (abs(moveDir) > 0.1f) facingRight = moveDir > 0f
+        playerState = PlayerState.SLIDE
+        stateTimer = 0.44f
+        animTime = 0f
+        vx = (if (facingRight) 1f else -1f) * 9.6f * speedMult
+        sound.play(SfxType.SLIDE)
+        spawnDust(px, py, 6)
+      }
+    }
+
+    // Crouch / Crawl / Slide / Drop-down (also maintains low stance under overhead ducts)
+    val forcedLow = grounded && overheadBlocked
+    if ((input.isCrouchOrDown() || forcedLow) && grounded && !lockedState) {
+      val onOneWay = findStandingOneWayPlatform()
+      if (!forcedLow && onOneWay != null && input.jumpBufferedTimer > 0f) {
+        input.jumpBufferedTimer = 0f
+        dropThroughTimer = 0.28f
+        grounded = false
+        py -= 0.15f
+        vy = -2.5f
+        playerState = PlayerState.DROP_DOWN
+        return
+      } else if (abs(vx) > 4.2f && !forcedLow && playerState != PlayerState.CRAWL) {
+        playerState = PlayerState.SLIDE
+        stateTimer = 0.42f
+        animTime = 0f
+        vx = (if (facingRight) 1f else -1f) * 9.2f * speedMult
+        sound.play(SfxType.SLIDE)
+      } else if (abs(moveDir) > 0.12f) {
+        facingRight = moveDir > 0f
+        playerState = PlayerState.CRAWL
+        vx = (if (moveDir > 0f) 1f else -1f) * 2.95f * speedMult
+      } else {
+        playerState = PlayerState.CROUCH
+        vx *= 0.8f
+      }
+    } else if ((playerState == PlayerState.CROUCH || playerState == PlayerState.CRAWL) && !input.isCrouchOrDown() && !forcedLow) {
+      playerState = PlayerState.IDLE
+    }
+
+    // Horizontal movement with momentum pivot turn & deceleration stop
+    val canGroundLocomote =
+      !lockedState &&
+        playerState in setOf(PlayerState.IDLE, PlayerState.WALK, PlayerState.RUN, PlayerState.SPRINT, PlayerState.RISING, PlayerState.FALLING)
+    if (canGroundLocomote) {
+      if (grounded && abs(moveDir) > 0.25f && moveDir * vx < -0.5f && abs(vx) > 5.0f) {
+        facingRight = moveDir > 0f
+        vx *= 0.22f
+        playerState = PlayerState.PIVOT_TURN
+        stateTimer = 0.18f
+        animTime = 0f
+        spawnDust(px, py, 5)
+      } else if (grounded && abs(moveDir) <= 0.08f && abs(vx) > 6.2f) {
+        playerState = PlayerState.DECEL_STOP
+        stateTimer = 0.16f
+        animTime = 0f
+        spawnDust(px, py, 4)
+      } else {
+        val targetSpeed =
+          if (abs(moveDir) > 0.08f) {
+            facingRight = moveDir > 0f
+            val wantSprint = (input.sprint || abs(moveDir) > 0.90f) && stamina > 5f
+            val base =
+              when {
+                wantSprint -> 9.4f
+                abs(moveDir) > 0.52f -> 7.4f
+                else -> 4.3f
+              }
+            if (wantSprint && grounded) stamina = (stamina - 7.5f * dt).coerceAtLeast(0f)
+            (if (moveDir > 0f) 1f else -1f) * base * speedMult
+          } else {
+            0f
+          }
+        val accel = if (grounded) 38f * sens else 22f * sens
+        val diffV = targetSpeed - vx
+        val stepV = accel * dt
+        vx = if (abs(diffV) <= stepV) targetSpeed else vx + (if (diffV > 0f) stepV else -stepV)
+      }
+    } else if (playerState == PlayerState.BLOCK) {
+      vx *= (1f - 10f * dt)
+      if (!input.blockHeld) playerState = PlayerState.IDLE
+    }
+
+    if (grounded) {
+      coyoteTimer = 0.13f
+      airJumpsUsed = 0
+    } else {
+      coyoteTimer = (coyoteTimer - dt).coerceAtLeast(0f)
+    }
+
+    // Jump, Backflip, Sideflip, Long Jump, High Jump, Wall Jump & Double Jump Twist
+    if (input.jumpBufferedTimer > 0f && !overheadBlocked) {
+      if (playerState == PlayerState.PIVOT_TURN && grounded) {
+        input.jumpBufferedTimer = 0f
+        coyoteTimer = 0f
+        grounded = false
+        val dir = if (facingRight) 1f else -1f
+        vx = dir * 7.2f * speedMult
+        vy = 11.4f * jumpMult
+        playerState = PlayerState.SIDE_FLIP
+        stateTimer = 0f
+        animTime = 0f
+        parkourScore += 60
+        score += 60
+        sound.play(SfxType.JUMP)
+        addCallout(px, py + 2.0f, "SIDE FLIP +60", 0xFF22D3EE)
+      } else if (playerState == PlayerState.SLIDE && grounded) {
+        input.jumpBufferedTimer = 0f
+        coyoteTimer = 0f
+        grounded = false
+        val dir = if (facingRight) 1f else -1f
+        vx = dir * 10.6f * speedMult
+        vy = 10.7f * jumpMult
+        playerState = PlayerState.LONG_JUMP
+        stateTimer = 0f
+        animTime = 0f
+        parkourScore += 45
+        score += 45
+        sound.play(SfxType.JUMP)
+        spawnDust(px, py, 6)
+        addCallout(px, py + 1.9f, "LONG JUMP +45", 0xFF22D3EE)
+      } else if (playerState == PlayerState.CROUCH && grounded) {
+        input.jumpBufferedTimer = 0f
+        coyoteTimer = 0f
+        grounded = false
+        vx *= 0.45f
+        vy = 13.5f * jumpMult
+        playerState = PlayerState.HIGH_JUMP
+        stateTimer = 0f
+        animTime = 0f
+        parkourScore += 35
+        score += 35
+        sound.play(SfxType.JUMP)
+        spawnDust(px, py, 7)
+        addCallout(px, py + 1.9f, "HIGH JUMP +35", 0xFF22D3EE)
+      } else if (playerState == PlayerState.DODGE || (playerState == PlayerState.BLOCK && grounded)) {
+        // Acrobatic Backflip!
+        input.jumpBufferedTimer = 0f
+        grounded = false
+        val backDir = if (facingRight) -1f else 1f
+        vx = backDir * 6.5f * speedMult
+        vy = 11.4f * jumpMult
+        playerState = PlayerState.BACK_FLIP
+        animTime = 0f
+        invulnTimer = 0.25f
+        parkourScore += 55
+        score += 55
+        sound.play(SfxType.JUMP)
+        addCallout(px, py + 2.0f, "BACKFLIP +55", 0xFF22D3EE)
+      } else if (coyoteTimer > 0f && playerState !in setOf(PlayerState.HIT_REACTION, PlayerState.HARD_RECOVERY)) {
+        input.jumpBufferedTimer = 0f
+        coyoteTimer = 0f
+        grounded = false
+        vy = 11.9f * jumpMult
+        playerState =
+          when {
+            abs(vx) > 8.4f -> PlayerState.FRONT_FLIP
+            abs(vx) > 6.8f -> PlayerState.LONG_JUMP
+            else -> PlayerState.JUMP
+          }
+        animTime = 0f
+        sound.play(SfxType.JUMP)
+        spawnDust(px, py, 6)
+      } else if ((wallContactDir != 0 || wallCoyoteTimer > 0f) && !grounded) {
+        val activeWallDir = if (wallContactDir != 0) wallContactDir else lastWallContactDir
+        input.jumpBufferedTimer = 0f
+        wallCoyoteTimer = 0f
+        vx = -activeWallDir * 7.6f * speedMult
+        vy = 11.6f * jumpMult
+        facingRight = activeWallDir < 0
+        playerState = PlayerState.WALL_JUMP
+        animTime = 0f
+        parkourScore += 75
+        score += 75
+        sound.play(SfxType.WALL_KICK)
+        spawnSparks(px + activeWallDir * 0.35f, py + 1.0f, 7, 0xFF22D3EE)
+        addCallout(px, py + 2.0f, "WALL JUMP +75", 0xFF22D3EE)
+        wallContactDir = 0
+      } else if (upg.doubleJumpUnlocked && airJumpsUsed == 0 && !grounded && stamina >= 12f) {
+        input.jumpBufferedTimer = 0f
+        airJumpsUsed = 1
+        stamina -= 12f
+        vy = 10.6f * jumpMult
+        playerState = PlayerState.AERIAL_TWIST
+        animTime = 0f
+        sound.play(SfxType.JUMP)
+        spawnDust(px, py, 5)
+      }
+    }
+
+    if (!input.jumpHeld && vy > 4.2f && playerState in setOf(PlayerState.JUMP, PlayerState.LONG_JUMP, PlayerState.HIGH_JUMP, PlayerState.RISING, PlayerState.FRONT_FLIP, PlayerState.BACK_FLIP, PlayerState.SIDE_FLIP, PlayerState.AERIAL_TWIST, PlayerState.WALL_JUMP)) {
+      vy *= (1f - 5.5f * dt)
+    }
+
+    val grav =
+      if (wallContactDir != 0 && vy < 0f && (if (wallContactDir > 0) moveDir > 0.2f else moveDir < -0.2f)) {
+        vy = maxOf(vy - 10f * dt, -3.4f)
+        0f
+      } else {
+        -28f
+      }
+    vy += grav * dt
+
+    val prevX = px
+    val prevY = py
+    px = (px + vx * dt).coerceIn(minX, maxX)
+    resolveHorizontalCollisions(prevX)
+
+    py += vy * dt
+    val wasGrounded = grounded
+    val impactVy = vy
+    resolveVerticalPlatforms(prevY)
+
+    // Automatic Ledge Grab check while airborne
+    if (!grounded && vy < 1.5f && playerState !in setOf(PlayerState.LEDGE_GRAB, PlayerState.LEDGE_CLIMB, PlayerState.WALL_RUN, PlayerState.HIT_REACTION)) {
+      checkLedgeGrab(moveDir)
+    }
+
+    if (!wasGrounded && grounded) {
+      val cushionInput = input.isCrouchOrDown() || input.parkourPressed || abs(moveDir) > 0.45f
+      if (impactVy < -17.0f && !cushionInput) {
+        playerState = PlayerState.HARD_RECOVERY
+        stateTimer = 0.42f
+        animTime = 0f
+        vx *= 0.2f
+        sound.play(SfxType.LAND)
+        spawnDust(px, py, 12)
+        if (!saveData.settings.reducedScreenShake) {
+          camShake = maxOf(camShake, 0.22f * saveData.settings.cameraShakeIntensity)
+        }
+      } else if (impactVy < -12.6f || (impactVy < -10.0f && cushionInput)) {
+        playerState = PlayerState.LANDING_ROLL
+        stateTimer = 0.34f
+        animTime = 0f
+        parkourScore += 40
+        score += 40
+        sound.play(SfxType.LAND)
+        spawnDust(px, py, 10)
+        addCallout(px, py + 1.8f, "TECH ROLL +40", 0xFF22D3EE)
+      } else if (impactVy < -4.5f) {
+        playerState = PlayerState.PRECISION_LAND
+        stateTimer = 0.16f
+        animTime = 0f
+        sound.play(SfxType.LAND)
+        spawnDust(px, py, 6)
+      }
+    }
+
+    for (p in platforms) {
+      if (p.kind == PlatformKind.HAZARD_ELECTRIC &&
+        px in (p.left - 0.15f)..(p.right + 0.15f) &&
+        abs(py - p.top) < 0.35f &&
+        invulnTimer <= 0f
+      ) {
+        damagePlayer(14f, knockDir = if (vx >= 0f) -1f else 1f)
+        vy = 6.5f
+      }
+    }
+
+    if (py < deathY) {
+      hp = 0f
+      triggerDeath()
+      return
+    }
+
+    val stillLocked =
+      playerState in
+        setOf(
+          PlayerState.VAULT,
+          PlayerState.VAULT_TWO_HAND,
+          PlayerState.SLIDE,
+          PlayerState.SLIDE_ATTACK,
+          PlayerState.DODGE,
+          PlayerState.DIVE_ROLL,
+          PlayerState.LANDING_ROLL,
+          PlayerState.PRECISION_LAND,
+          PlayerState.HARD_RECOVERY,
+          PlayerState.DECEL_STOP,
+          PlayerState.PIVOT_TURN,
+          PlayerState.ATTACK_1,
+          PlayerState.ATTACK_2,
+          PlayerState.ATTACK_3,
+          PlayerState.HEAVY_ATTACK,
+          PlayerState.AIR_KICK,
+          PlayerState.ENERGY_SHOT,
+          PlayerState.THROW_GRENADE,
+          PlayerState.HIT_REACTION,
+          PlayerState.PARRY,
+          PlayerState.BLOCK,
+          PlayerState.CROUCH,
+          PlayerState.CRAWL,
+          PlayerState.LEDGE_GRAB,
+          PlayerState.LEDGE_CLIMB,
+          PlayerState.CLIMBING,
+        )
+    if (!stillLocked) {
+      playerState =
+        if (!grounded) {
+          when {
+            wallContactDir != 0 -> PlayerState.WALL_RUN
+            playerState == PlayerState.FRONT_FLIP && vy > -2f -> PlayerState.FRONT_FLIP
+            playerState == PlayerState.BACK_FLIP && vy > -2f -> PlayerState.BACK_FLIP
+            playerState == PlayerState.SIDE_FLIP && vy > -2f -> PlayerState.SIDE_FLIP
+            playerState == PlayerState.AERIAL_TWIST && vy > -3f -> PlayerState.AERIAL_TWIST
+            playerState == PlayerState.LONG_JUMP && vy > -3f -> PlayerState.LONG_JUMP
+            playerState == PlayerState.HIGH_JUMP && vy > 0f -> PlayerState.HIGH_JUMP
+            playerState == PlayerState.WALL_JUMP && vy > 0f -> PlayerState.WALL_JUMP
+            vy > 1.0f -> PlayerState.RISING
+            else -> PlayerState.FALLING
+          }
+        } else {
+          val speed = abs(vx)
+          when {
+            speed > 8.2f -> PlayerState.SPRINT
+            speed > 5.0f -> PlayerState.RUN
+            speed > 0.35f -> PlayerState.WALK
+            else -> PlayerState.IDLE
+          }
+        }
+    }
+
+    if (grounded && abs(vx) > 2.5f && playerState in setOf(PlayerState.WALK, PlayerState.RUN, PlayerState.SPRINT, PlayerState.CRAWL)) {
+      footstepTimer -= dt
+      if (footstepTimer <= 0f) {
+        sound.play(SfxType.FOOTSTEP)
+        if (playerState == PlayerState.SPRINT) spawnDust(px, py, 2)
+        footstepTimer = if (playerState == PlayerState.SPRINT) 0.22f else 0.29f
+      }
+    }
+    if (playerState == PlayerState.WALL_RUN && wallContactDir != 0 && trailTimer <= 0f) {
+      trailTimer = 0.09f
+      spawnSparks(px + wallContactDir * 0.28f, py + 0.55f, 2, 0xFF38BDF8)
+    }
+  }
+
+  private fun isOverheadBlocked(): Boolean {
+    val halfW = 0.28f
+    val standingTop = py + 1.68f
+    if (
+      obstacles.any { obs ->
+        !obs.destroyed &&
+          obs.kind == ObstacleKind.SLIDE_OVERHEAD &&
+          px + halfW > obs.x &&
+          px - halfW < obs.x + obs.width &&
+          py <= obs.y + 0.1f &&
+          standingTop > obs.y
+      }
+    ) {
+      return true
+    }
+    return platforms.any { p ->
+      (p.kind == PlatformKind.ROOFTOP || p.kind == PlatformKind.WALL_PILLAR) &&
+        px + halfW > p.left &&
+        px - halfW < p.right &&
+        py < p.bottom &&
+        standingTop > p.bottom
+    }
+  }
+
+  private fun hasVaultClearance(obs: Obstacle, dir: Float): Boolean {
+    val landStartX = if (dir > 0f) obs.x + obs.width else obs.x - 0.85f
+    val landEndX = landStartX + 0.85f
+    val checkBottom = obs.y + 0.15f
+    val checkTop = obs.y + obs.height + 1.45f
+    return platforms.none { p ->
+      (p.kind == PlatformKind.WALL_PILLAR || p.kind == PlatformKind.ROOFTOP) &&
+        p.left < landEndX &&
+        p.right > landStartX &&
+        p.top > checkBottom &&
+        p.bottom < checkTop
+    }
+  }
+
+  private fun checkLedgeGrab(moveDir: Float) {
+    val reachX = 0.58f
+    val handY = py + 1.55f
+    for (p in platforms) {
+      if (p.kind == PlatformKind.LADDER || p.kind == PlatformKind.HAZARD_ELECTRIC) continue
+      if (abs(handY - p.top) < 0.34f) {
+        if (moveDir > 0.2f && abs((px + reachX) - p.left) < 0.38f && px < p.left) {
+          px = p.left - 0.34f
+          py = p.top - 1.55f
+          ledgeTargetX = p.left + 0.55f
+          ledgeTargetY = p.top
+          facingRight = true
+          vx = 0f
+          vy = 0f
+          playerState = PlayerState.LEDGE_GRAB
+          sound.play(SfxType.LAND)
+          return
+        }
+        if (moveDir < -0.2f && abs((px - reachX) - p.right) < 0.38f && px > p.right) {
+          px = p.right + 0.34f
+          py = p.top - 1.55f
+          ledgeTargetX = p.right - 0.55f
+          ledgeTargetY = p.top
+          facingRight = false
+          vx = 0f
+          vy = 0f
+          playerState = PlayerState.LEDGE_GRAB
+          sound.play(SfxType.LAND)
+          return
+        }
+      }
+    }
+  }
+
+  private fun findOverlappingLadder(): Platform? {
+    return platforms.firstOrNull { p ->
+      p.kind == PlatformKind.LADDER &&
+        px in (p.left - 0.45f)..(p.right + 0.45f) &&
+        py in (p.bottom - 0.2f)..(p.top + 0.1f)
+    }
+  }
+
+  private fun findStandingOneWayPlatform(): Platform? {
+    return platforms.firstOrNull { p ->
+      (p.kind == PlatformKind.FIRE_ESCAPE || p.kind == PlatformKind.BRIDGE || p.kind == PlatformKind.PIPE_WALKWAY) &&
+        px in (p.left - 0.2f)..(p.right + 0.2f) &&
+        abs(py - p.top) < 0.15f
+    }
+  }
+
+  private fun findNearbyVaultObstacle(): Obstacle? {
+    val dir = if (facingRight) 1f else -1f
+    return obstacles.firstOrNull { obs ->
+      !obs.destroyed &&
+        (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE || obs.kind == ObstacleKind.HIGH_CLIMB_BLOCK) &&
+        abs(py - obs.y) < 0.6f &&
+        ((dir > 0f && obs.x - px in -0.3f..1.85f) || (dir < 0f && px - (obs.x + obs.width) in -0.3f..1.85f))
+    }
+  }
+
+  private fun resolveHorizontalCollisions(prevX: Float) {
+    wallContactDir = 0
+    val halfW = 0.32f
+    val isLow =
+      playerState in
+        setOf(
+          PlayerState.SLIDE,
+          PlayerState.SLIDE_ATTACK,
+          PlayerState.CROUCH,
+          PlayerState.CRAWL,
+          PlayerState.DIVE_ROLL,
+          PlayerState.LANDING_ROLL,
+        )
+    val playerH = if (isLow) 0.78f else 1.72f
+    val pTop = py + playerH
+    val pBottom = py + 0.08f
+
+    for (p in platforms) {
+      if (p.kind != PlatformKind.ROOFTOP && p.kind != PlatformKind.WALL_PILLAR) continue
+      if (pTop > p.bottom + 0.1f && pBottom < p.top - 0.12f) {
+        if (px + halfW > p.left && prevX + halfW <= p.left + 0.18f) {
+          px = p.left - halfW
+          vx = 0f
+          if (p.kind == PlatformKind.WALL_PILLAR) wallContactDir = 1
+        } else if (px - halfW < p.right && prevX - halfW >= p.right - 0.18f) {
+          px = p.right + halfW
+          vx = 0f
+          if (p.kind == PlatformKind.WALL_PILLAR) wallContactDir = -1
+        } else if (px + halfW > p.left && px - halfW < p.right) {
+          if (abs(px - p.left) < abs(px - p.right)) {
+            px = p.left - halfW
+            if (p.kind == PlatformKind.WALL_PILLAR) wallContactDir = 1
+          } else {
+            px = p.right + halfW
+            if (p.kind == PlatformKind.WALL_PILLAR) wallContactDir = -1
+          }
+          vx = 0f
+        }
+      }
+    }
+    if (wallContactDir != 0 && !grounded) {
+      wallCoyoteTimer = 0.14f
+      lastWallContactDir = wallContactDir
+    }
+
+    for (obs in obstacles) {
+      if (obs.destroyed) continue
+      if ((playerState == PlayerState.VAULT || playerState == PlayerState.VAULT_TWO_HAND) &&
+        (obs.kind == ObstacleKind.VAULT_BARRIER || obs.kind == ObstacleKind.BREAKABLE_CRATE)
+      ) {
+        continue
+      }
+      val obsTop = obs.y + obs.height
+      if (pTop > obs.y + 0.08f && pBottom < obsTop - 0.06f) {
+        if (px + halfW > obs.x && px - halfW < obs.x + obs.width) {
+          if (prevX <= obs.x) px = obs.x - halfW else px = obs.x + obs.width + halfW
+          vx = 0f
+        }
+      }
+    }
+  }
+
+  private fun resolveVerticalPlatforms(prevY: Float) {
+    grounded = false
+    val halfW = 0.28f
+    for (p in platforms) {
+      if (p.kind == PlatformKind.LADDER) continue
+      val isOneWay = p.kind == PlatformKind.FIRE_ESCAPE || p.kind == PlatformKind.BRIDGE || p.kind == PlatformKind.PIPE_WALKWAY
+      if (dropThroughTimer > 0f && isOneWay) continue
+      if (px + halfW <= p.left || px - halfW >= p.right) continue
+      if (vy <= 0f && prevY >= p.top - 0.22f && py <= p.top + 0.05f) {
+        py = p.top
+        vy = 0f
+        grounded = true
+        return
+      }
+      if (p.kind == PlatformKind.ROOFTOP && vy > 0f && prevY + 1.72f <= p.bottom + 0.2f && py + 1.72f >= p.bottom) {
+        py = p.bottom - 1.72f
+        vy = 0f
+      }
+    }
+
+    for (obs in obstacles) {
+      if (obs.destroyed || obs.kind == ObstacleKind.SLIDE_OVERHEAD) continue
+      val top = obs.y + obs.height
+      if (px + halfW > obs.x && px - halfW < obs.x + obs.width) {
+        if (vy <= 0f && prevY >= top - 0.22f && py <= top + 0.05f) {
+          py = top
+          vy = 0f
+          grounded = true
+          return
+        }
+      }
+    }
+  }
+
+  private fun updateProjectiles(dt: Float) {
+    val it = projectiles.iterator()
+    while (it.hasNext()) {
+      val pr = it.next()
+      pr.life -= dt
+      if (pr.isThrowable) {
+        pr.vy += -18f * dt
+      }
+      pr.x += pr.vx * dt
+      pr.y += pr.vy * dt
+
+      if (pr.life <= 0f) {
+        if (pr.isThrowable) {
+          triggerExplosion(pr.x, pr.y, pr.damage, pr.explosionRadius.coerceAtLeast(3.6f))
+        }
+        it.remove()
+        continue
+      }
+
+      if (pr.isThrowable) {
+        val hitSurface = platforms.firstOrNull { p ->
+          p.kind != PlatformKind.LADDER &&
+            pr.x in p.left..p.right &&
+            pr.y <= p.top &&
+            pr.y >= p.bottom - 0.5f &&
+            pr.vy <= 0f
+        }
+        if (hitSurface != null) {
+          triggerExplosion(pr.x, hitSurface.top + 0.15f, pr.damage, pr.explosionRadius.coerceAtLeast(3.6f))
+          it.remove()
+          continue
+        }
+      }
+
+      var consumed = false
+      if (pr.fromPlayer) {
+        for (e in enemies) {
+          if (e.aiState == EnemyAIState.DEFEATED) continue
+          if (abs(pr.x - e.x) < 0.78f && abs(pr.y - (e.y + 1.0f)) < 1.05f) {
+            if (pr.isThrowable) {
+              triggerExplosion(pr.x, pr.y, pr.damage, pr.explosionRadius.coerceAtLeast(3.6f))
+            } else {
+              applyDamageToEnemy(e, pr.damage, if (pr.vx >= 0f) 1f else -1f, isHeavy = true, causesKnockdown = false)
+            }
+            consumed = true
+            break
+          }
+        }
+        if (!consumed) {
+          for (obs in obstacles) {
+            if (obs.destroyed) continue
+            if ((obs.kind == ObstacleKind.BREAKABLE_CRATE || obs.kind == ObstacleKind.EXPLOSIVE_CANISTER) &&
+              pr.x in obs.x..(obs.x + obs.width) && pr.y in obs.y..(obs.y + obs.height)
+            ) {
+              if (pr.isThrowable) {
+                triggerExplosion(pr.x, pr.y, pr.damage, pr.explosionRadius.coerceAtLeast(3.6f))
+              } else {
+                damageObstacle(obs, pr.damage)
+              }
+              consumed = true
+              break
+            }
+          }
+        }
+      } else {
+        // Enemy ranged projectile check vs Player
+        if (abs(pr.x - px) < 0.55f && pr.y in py..(py + 1.75f)) {
+          val knockDir = if (pr.vx >= 0f) 1f else -1f
+          if (invulnTimer > 0f || playerState == PlayerState.DODGE || playerState == PlayerState.SLIDE) {
+            addCallout(px, py + 2.0f, "DODGED!", 0xFF22D3EE)
+            consumed = true
+          } else if (parryWindowTimer > 0f) {
+            parryWindowTimer = 0f
+            playerState = PlayerState.PARRY
+            stateTimer = 0.22f
+            sound.play(SfxType.PARRY)
+            triggerHaptic()
+            score += 120
+            addCallout(px, py + 2.1f, "DEFLECT! +120", 0xFF22D3EE)
+            spawnSparks(pr.x, pr.y, 10, 0xFF22D3EE)
+            projectiles.add(
+              Projectile(
+                x = pr.x,
+                y = pr.y,
+                vx = -pr.vx * 1.25f,
+                vy = 0f,
+                damage = pr.damage * 1.85f,
+                colorHex = 0xFF22D3EE,
+                life = 1.0f,
+                fromPlayer = true,
+              )
+            )
+            consumed = true
+          } else if (playerState == PlayerState.BLOCK && stamina >= 6f) {
+            stamina -= 6f
+            hp = (hp - pr.damage * 0.25f).coerceAtLeast(1f)
+            sound.play(SfxType.BLOCK)
+            spawnSparks(pr.x, pr.y, 6, 0xFF38BDF8)
+            addCallout(px, py + 1.9f, "BLOCKED", 0xFF38BDF8)
+            consumed = true
+          } else {
+            damagePlayer(pr.damage, knockDir)
+            consumed = true
+          }
+        }
+      }
+      if (consumed) it.remove()
+    }
+  }
+
+  private fun performMeleeHitCheck(isHeavy: Boolean, causesKnockdown: Boolean = false) {
+    val weapon = saveData.equippedWeapon
+    val atkMult = 1f + saveData.upgrades.attackLevel * 0.18f
+    val reach = weapon.reachMeters + if (isHeavy) 0.35f else 0f
+    val baseDamage = (if (isHeavy) 24f else 13f) * weapon.damageMultiplier * atkMult
+    val dir = if (facingRight) 1f else -1f
+
+    var hitAnything = false
+    for (e in enemies) {
+      if (e.aiState == EnemyAIState.DEFEATED) continue
+      val dx = (e.x - px) * dir
+      val dy = abs(e.y - py)
+      if (dx in -0.45f..reach && dy < 1.75f) {
+        hitAnything = true
+        // Fast attacker / Elite operative can dodge regular light strikes
+        val dodgeChance = if (e.type == EnemyType.ELITE_OPERATIVE) 0.32f else if (e.type == EnemyType.FAST_ATTACKER) 0.25f else 0f
+        if (dodgeChance > 0f && !isHeavy && e.aiState == EnemyAIState.CHASE && Random.nextFloat() < dodgeChance) {
+          e.aiState = EnemyAIState.DODGE
+          e.stateTimer = 0.28f
+          e.vx = dir * 7.2f
+          sound.play(SfxType.SLIDE)
+          addCallout(e.x, e.y + 1.9f, "EVADE", 0xFFFB923C)
+        } else {
+          applyDamageToEnemy(e, baseDamage, dir, isHeavy, causesKnockdown)
+        }
+      }
+    }
+
+    for (obs in obstacles) {
+      if (obs.destroyed) continue
+      if (obs.kind != ObstacleKind.BREAKABLE_CRATE && obs.kind != ObstacleKind.EXPLOSIVE_CANISTER) continue
+      val center = obs.x + obs.width * 0.5f
+      val dx = (center - px) * dir
+      val dy = abs(obs.y - py)
+      if (dx in -0.4f..(reach + 0.3f) && dy < 1.6f) {
+        hitAnything = true
+        damageObstacle(obs, baseDamage)
+      }
+    }
+
+    if (hitAnything) {
+      hitStopTimer = if (isHeavy) 0.055f else 0.025f
+      if (isHeavy) triggerHaptic()
+      if (!saveData.settings.reducedScreenShake) {
+        camShake = maxOf(camShake, (if (isHeavy) 0.28f else 0.12f) * saveData.settings.cameraShakeIntensity)
+      }
+    }
+  }
+
+  private fun applyDamageToEnemy(e: Enemy, baseDamage: Float, dir: Float, isHeavy: Boolean, causesKnockdown: Boolean) {
+    val weapon = saveData.equippedWeapon
+    if (e.aiState == EnemyAIState.BLOCK && !isHeavy) {
+      sound.play(SfxType.BLOCK)
+      spawnSparks(e.x, e.y + 1.1f, 6, 0xFF38BDF8)
+      e.vx = dir * 2.5f
+      addCallout(e.x, e.y + 1.9f, "BLOCKED", 0xFF38BDF8)
+      return
+    }
+
+    val dmg = if (e.aiState == EnemyAIState.STUNNED || e.aiState == EnemyAIState.BOSS_RECOVERY) baseDamage * 1.45f else baseDamage
+    e.hp -= dmg
+    e.hitFlashTimer = 0.14f
+    e.vx = dir * (if (isHeavy) 6.5f else if (e.type == EnemyType.HEAVY_BRUISER) 1.5f else 3.4f)
+    comboCount++
+    comboResetTimer = 2.6f
+    val pts = ((if (isHeavy) 45 else 25) * (1f + comboCount * 0.1f)).toInt()
+    score += pts
+    spawnSparks(e.x, e.y + 1.1f, if (isHeavy) 12 else 7, weapon.trailHex)
+    addCallout(e.x, e.y + 2.0f, "-${dmg.toInt()}", if (isHeavy) 0xFFF59E0B else 0xFFF43F5E)
+
+    // Boss Phase 2 transition at 50% HP
+    if (e.type.isBoss && e.bossPhase == 1 && e.hp > 0f && e.hp <= e.type.maxHp * 0.5f) {
+      e.bossPhase = 2
+      e.aiState = EnemyAIState.BOSS_SLAM_WINDUP
+      e.stateTimer = 0.72f
+      sound.play(SfxType.BOSS_ROAR)
+      triggerHaptic()
+      addCallout(e.x, e.y + 2.6f, "PHASE 2: OVERDRIVE!", 0xFFE11D48)
+    }
+
+    if (e.hp <= 0f) {
+      e.hp = 0f
+      e.aiState = EnemyAIState.DEFEATED
+      e.stateTimer = 1.2f
+      score += if (e.type.isBoss) 900 else 150
+      if (e.type.isBoss) {
+        bossDefeated = true
+        triggerHaptic()
+        addCallout(e.x, e.y + 2.5f, "${currentChapterMeta.bossTitle} DEFEATED!", 0xFF10B981)
+        sound.play(SfxType.VICTORY)
+      } else {
+        sound.play(SfxType.HIT_HEAVY)
+      }
+    } else {
+      val poiseResists = e.type == EnemyType.HEAVY_BRUISER && !isHeavy && !causesKnockdown && e.aiState != EnemyAIState.STUNNED
+      if (!e.type.isBoss && causesKnockdown) {
+        e.aiState = EnemyAIState.KNOCKDOWN
+        e.stateTimer = 0.95f
+      } else if (!poiseResists && (!e.type.isBoss || e.aiState == EnemyAIState.STUNNED || e.aiState == EnemyAIState.BOSS_RECOVERY)) {
+        e.aiState = EnemyAIState.STUNNED
+        e.stateTimer = if (isHeavy) 0.55f else 0.32f
+      }
+      sound.play(if (isHeavy) SfxType.HIT_HEAVY else SfxType.HIT_LIGHT)
+    }
+  }
+
+  private fun damageObstacle(obs: Obstacle, dmg: Float) {
+    val center = obs.x + obs.width * 0.5f
+    obs.hp -= dmg
+    spawnSparks(center, obs.y + 0.6f, 6, 0xFFF59E0B)
+    if (obs.hp <= 0f) {
+      obs.destroyed = true
+      if (obs.kind == ObstacleKind.EXPLOSIVE_CANISTER) {
+        triggerExplosion(center, obs.y + 0.5f)
+      } else {
+        sound.play(SfxType.HIT_HEAVY)
+        score += 40
+        addCallout(center, obs.y + 1.4f, "SMASH +40", 0xFFF59E0B)
+      }
+    }
+  }
+
+  private fun triggerExplosion(cx: Float, cy: Float, damage: Float = 45f, radius: Float = 4.5f) {
+    sound.play(SfxType.HIT_HEAVY)
+    triggerHaptic()
+    spawnSparks(cx, cy, 24, 0xFFF97316)
+    if (!saveData.settings.reducedScreenShake) camShake = maxOf(camShake, 0.45f * saveData.settings.cameraShakeIntensity)
+    for (e in enemies) {
+      if (e.aiState == EnemyAIState.DEFEATED) continue
+      if (abs(e.x - cx) < radius && abs(e.y - cy) < 2.8f) {
+        applyDamageToEnemy(e, damage, if (e.x >= cx) 1f else -1f, isHeavy = true, causesKnockdown = true)
+      }
+    }
+    for (obs in obstacles) {
+      if (obs.destroyed) continue
+      if (obs.kind == ObstacleKind.BREAKABLE_CRATE && abs((obs.x + obs.width * 0.5f) - cx) < radius) {
+        obs.destroyed = true
+      }
+    }
+  }
+
+  private fun hasLineOfSight(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
+    val minRayX = minOf(x1, x2)
+    val maxRayX = maxOf(x1, x2)
+    val rayY = (y1 + y2) * 0.5f
+    for (p in platforms) {
+      if (p.kind != PlatformKind.WALL_PILLAR && p.kind != PlatformKind.ROOFTOP) continue
+      if (p.right > minRayX && p.left < maxRayX && rayY in (p.bottom + 0.1f)..(p.top - 0.1f)) {
+        return false
+      }
+    }
+    return true
+  }
+
+  private fun updateEnemies(dt: Float) {
+    val diff = saveData.settings.difficulty
+    for (e in enemies) {
+      e.animTime += dt
+      if (e.hitFlashTimer > 0f) e.hitFlashTimer = (e.hitFlashTimer - dt).coerceAtLeast(0f)
+      if (e.attackCooldown > 0f) e.attackCooldown = (e.attackCooldown - dt).coerceAtLeast(0f)
+
+      if (e.aiState == EnemyAIState.DEFEATED) {
+        e.vx *= (1f - 6f * dt)
+        e.x += e.vx * dt
+        continue
+      }
+
+      val dist = abs(px - e.x)
+      val dy = abs(py - e.y)
+      val dirToPlayer = if (px >= e.x) 1f else -1f
+      val canSeePlayer = dy < 3.4f && hasLineOfSight(e.x, e.y + 1.15f, px, py + 1.0f)
+
+      when (e.aiState) {
+        EnemyAIState.STUNNED, EnemyAIState.KNOCKDOWN -> {
+          e.stateTimer -= dt
+          e.vx *= (1f - 7f * dt)
+          if (e.stateTimer <= 0f) e.aiState = EnemyAIState.CHASE
+        }
+        EnemyAIState.DODGE -> {
+          e.stateTimer -= dt
+          if (e.stateTimer <= 0f) e.aiState = EnemyAIState.CHASE
+        }
+        EnemyAIState.BLOCK -> {
+          e.stateTimer -= dt
+          e.vx *= (1f - 8f * dt)
+          if (e.stateTimer <= 0f) e.aiState = EnemyAIState.CHASE
+        }
+        EnemyAIState.BOSS_SLAM_WINDUP -> {
+          e.stateTimer -= dt
+          e.vx = 0f
+          e.facingRight = dirToPlayer > 0f
+          if (e.stateTimer <= 0f) {
+            sound.play(SfxType.HIT_HEAVY)
+            spawnSparks(e.x, e.y + 0.15f, 20, 0xFFE11D48)
+            if (!saveData.settings.reducedScreenShake) camShake = maxOf(camShake, 0.42f * saveData.settings.cameraShakeIntensity)
+            if (dist < 4.8f && abs(py - e.y) < 1.25f) {
+              damagePlayer(26f * diff.enemyDamageMult, dirToPlayer)
+            }
+            e.aiState = EnemyAIState.BOSS_RECOVERY
+            e.stateTimer = 1.05f
+          }
+        }
+        EnemyAIState.BOSS_RECOVERY -> {
+          e.stateTimer -= dt
+          e.vx = 0f
+          if (e.stateTimer <= 0f) {
+            e.attackCooldown = 0.8f
+            e.aiState = EnemyAIState.CHASE
+          }
+        }
+        EnemyAIState.ATTACK_WINDUP -> {
+          e.stateTimer -= dt
+          e.vx *= (1f - 8f * dt)
+          if (e.stateTimer <= 0f) {
+            e.aiState = EnemyAIState.ATTACK_ACTIVE
+            e.stateTimer = 0.20f
+            e.hasDealtHitThisSwing = false
+            if (e.type.isRanged) {
+              e.vx = 0f
+              val fireDir = if (e.facingRight) 1f else -1f
+              projectiles.add(
+                Projectile(
+                  x = e.x + fireDir * 0.65f,
+                  y = e.y + 1.15f,
+                  vx = fireDir * 12.2f,
+                  vy = 0f,
+                  damage = e.type.attackDamage * diff.enemyDamageMult,
+                  colorHex = e.type.accentHex,
+                  life = 1.4f,
+                  fromPlayer = false,
+                )
+              )
+              sound.play(SfxType.ENERGY_SHOT)
+            } else {
+              e.vx = (if (e.facingRight) 1f else -1f) * (if (e.type.isBoss) 5.8f else 3.0f)
+              sound.play(SfxType.SWING)
+            }
+          }
+        }
+        EnemyAIState.ATTACK_ACTIVE -> {
+          e.stateTimer -= dt
+          if (!e.type.isRanged && !e.hasDealtHitThisSwing && dist <= e.type.attackRange + 0.35f && dy < 1.45f) {
+            e.hasDealtHitThisSwing = true
+            resolveEnemyHitOnPlayer(e)
+          }
+          if (e.stateTimer <= 0f) {
+            val phaseMult = if (e.bossPhase == 2) 0.78f else 1f
+            val baseCd = when {
+              e.type.isBoss -> 0.9f
+              e.type.isRanged -> 1.55f
+              else -> 1.15f
+            }
+            e.attackCooldown = (baseCd * phaseMult) / diff.enemyAggressionMult
+            e.aiState = EnemyAIState.CHASE
+          }
+        }
+        EnemyAIState.PATROL, EnemyAIState.IDLE -> {
+          val patrolSpeed = e.type.speed * 0.42f
+          e.vx = (if (e.facingRight) 1f else -1f) * patrolSpeed
+          if (e.x <= e.patrolMinX) e.facingRight = true
+          if (e.x >= e.patrolMaxX) e.facingRight = false
+          val suspiciousRange = if (e.type.isBoss) 16f else 12.2f
+          if (dist < suspiciousRange && canSeePlayer) {
+            e.aiState = EnemyAIState.SUSPICIOUS
+            e.suspicionTimer = 0.45f
+            e.lastKnownPlayerX = px
+          }
+        }
+        EnemyAIState.SUSPICIOUS -> {
+          e.vx = 0f
+          e.facingRight = dirToPlayer > 0f
+          e.suspicionTimer -= dt
+          if (canSeePlayer) e.lastKnownPlayerX = px
+          if (canSeePlayer && (dist < 8.5f || e.suspicionTimer <= 0f)) {
+            e.aiState = EnemyAIState.CHASE
+            sound.play(SfxType.ENEMY_ALERT)
+          } else if (!canSeePlayer && e.suspicionTimer <= 0f) {
+            e.aiState = EnemyAIState.INVESTIGATE
+            e.stateTimer = 2.4f
+          } else if (dist > 15f) {
+            e.aiState = EnemyAIState.PATROL
+          }
+        }
+        EnemyAIState.INVESTIGATE -> {
+          val toLast = e.lastKnownPlayerX - e.x
+          val stepDir = if (toLast >= 0f) 1f else -1f
+          e.facingRight = stepDir > 0f
+          e.vx = stepDir * e.type.speed * 0.55f
+          e.stateTimer -= dt
+          if (canSeePlayer && dist < 13f) {
+            e.aiState = EnemyAIState.CHASE
+            sound.play(SfxType.ENEMY_ALERT)
+          } else if (abs(toLast) < 0.6f || e.stateTimer <= 0f) {
+            e.aiState = EnemyAIState.SEARCH
+            e.stateTimer = 1.6f
+          }
+        }
+        EnemyAIState.SEARCH -> {
+          e.vx = 0f
+          e.stateTimer -= dt
+          if (e.stateTimer <= 0.8f) e.facingRight = !e.facingRight
+          if (canSeePlayer && dist < 12f) {
+            e.aiState = EnemyAIState.CHASE
+            sound.play(SfxType.ENEMY_ALERT)
+          } else if (e.stateTimer <= 0f) {
+            e.aiState = EnemyAIState.PATROL
+          }
+        }
+        EnemyAIState.CHASE, EnemyAIState.ALERT -> {
+          e.facingRight = dirToPlayer > 0f
+          if (canSeePlayer) e.lastKnownPlayerX = px
+          val phaseSpeed = if (e.bossPhase == 2) 1.2f else 1f
+          if (!canSeePlayer && dist > 4.5f && !e.type.isBoss) {
+            e.aiState = EnemyAIState.INVESTIGATE
+            e.stateTimer = 2.2f
+          } else if (e.type.isRanged) {
+            val preferredMin = 4.2f
+            val preferredMax = e.type.attackRange
+            when {
+              dist < preferredMin -> e.vx = -dirToPlayer * e.type.speed * 0.75f
+              dist > preferredMax -> e.vx = dirToPlayer * e.type.speed * diff.enemyAggressionMult
+              else -> {
+                e.vx = 0f
+                if (e.attackCooldown <= 0f && canSeePlayer) {
+                  e.aiState = EnemyAIState.ATTACK_WINDUP
+                  e.stateTimer = 0.48f / diff.enemyAggressionMult
+                  e.animTime = 0f
+                }
+              }
+            }
+          } else if (dist > e.type.attackRange * 0.85f) {
+            e.vx = dirToPlayer * e.type.speed * phaseSpeed * diff.enemyAggressionMult
+          } else {
+            e.vx = 0f
+            if (e.attackCooldown <= 0f && dy < 1.6f) {
+              if (e.type.isBoss && e.bossPhase == 2 && Random.nextFloat() < 0.36f) {
+                e.aiState = EnemyAIState.BOSS_SLAM_WINDUP
+                e.stateTimer = 0.68f
+                addCallout(e.x, e.y + 2.4f, "SHOCKWAVE!", 0xFFF59E0B)
+              } else if (e.type == EnemyType.DEFENSIVE_FIGHTER && Random.nextFloat() < 0.28f) {
+                e.aiState = EnemyAIState.BLOCK
+                e.stateTimer = 0.75f
+              } else {
+                e.aiState = EnemyAIState.ATTACK_WINDUP
+                e.stateTimer = (if (e.type.isBoss) 0.45f else 0.38f) / diff.enemyAggressionMult
+                e.animTime = 0f
+              }
+            }
+          }
+          if (dist > 19f) e.aiState = EnemyAIState.PATROL
+        }
+        else -> {}
+      }
+
+      e.x = (e.x + e.vx * dt).coerceIn(e.patrolMinX - 1.5f, e.patrolMaxX + 1.5f)
+    }
+  }
+
+  private fun resolveEnemyHitOnPlayer(e: Enemy) {
+    if (invulnTimer > 0f || playerState == PlayerState.DODGE) {
+      addCallout(px, py + 2.0f, "EVADED!", 0xFF22D3EE)
+      return
+    }
+    val knockDir = if (px >= e.x) 1f else -1f
+    if (parryWindowTimer > 0f) {
+      parryWindowTimer = 0f
+      playerState = PlayerState.PARRY
+      stateTimer = 0.22f
+      e.aiState = EnemyAIState.STUNNED
+      e.stateTimer = 1.5f + saveData.upgrades.parryLevel * 0.25f
+      e.vx = -knockDir * 4.5f
+      score += 150
+      comboCount += 2
+      comboResetTimer = 3.0f
+      sound.play(SfxType.PARRY)
+      triggerHaptic()
+      spawnSparks(px + knockDir * 0.4f, py + 1.2f, 14, 0xFF22D3EE)
+      addCallout(px, py + 2.2f, "PARRY! +150", 0xFF22D3EE)
+      hitStopTimer = 0.06f
+      return
+    }
+
+    val rawDamage = e.type.attackDamage * saveData.settings.difficulty.enemyDamageMult
+    if (playerState == PlayerState.BLOCK && stamina >= 8f) {
+      stamina -= 8f
+      val chip = rawDamage * (0.25f - saveData.upgrades.defenseLevel * 0.03f).coerceAtLeast(0.10f)
+      hp = (hp - chip).coerceAtLeast(1f)
+      vx = knockDir * 3.5f
+      sound.play(SfxType.BLOCK)
+      spawnSparks(px, py + 1.1f, 6, 0xFF38BDF8)
+      addCallout(px, py + 1.9f, "GUARD", 0xFF38BDF8)
+      return
+    }
+
+    damagePlayer(rawDamage, knockDir)
+  }
+
+  private fun damagePlayer(amount: Float, knockDir: Float) {
+    val mitigated = amount * (1f - saveData.upgrades.defenseLevel * 0.06f).coerceAtLeast(0.65f)
+    hp = (hp - mitigated).coerceAtLeast(0f)
+    invulnTimer = 0.55f
+    comboCount = 0
+    vx = knockDir * 5.2f
+    vy = 4.2f
+    grounded = false
+    sound.play(SfxType.HURT)
+    triggerHaptic()
+    spawnSparks(px, py + 1.0f, 10, 0xFFF43F5E)
+    addCallout(px, py + 1.9f, "-${mitigated.toInt()}", 0xFFF43F5E)
+    if (!saveData.settings.reducedScreenShake) camShake = maxOf(camShake, 0.30f * saveData.settings.cameraShakeIntensity)
+
+    if (hp <= 0f) {
+      triggerDeath()
+    } else {
+      playerState = PlayerState.HIT_REACTION
+      stateTimer = 0.26f
+      animTime = 0f
+    }
+  }
+
+  private fun triggerDeath() {
+    isDead = true
+    playerState = PlayerState.DEATH
+    animTime = 0f
+    vx = 0f
+    sound.play(SfxType.HURT)
+    triggerHaptic()
+  }
+
+  private fun checkCheckpointsAndCollectibles() {
+    for (cp in checkpoints) {
+      if (!cp.activated && abs(px - cp.x) < 1.8f && abs(py - cp.y) < 2.2f) {
+        cp.activated = true
+        spawnX = cp.x
+        spawnY = cp.y + 0.1f
+        hp = minOf(maxHp, hp + 35f)
+        throwableAmmo = throwableMaxAmmo
+        checkpointNotice = "CHECKPOINT: ${cp.title.uppercase()}"
+        checkpointNoticeTimer = 2.6f
+        sound.play(SfxType.CHECKPOINT)
+        spawnSparks(cp.x, cp.y + 1.2f, 16, 0xFF22D3EE)
+        saveData = saveData.copy(hasActiveRun = true, currentChapter = currentChapter, lastCheckpointId = cp.id)
+        saveManager.save(saveData)
+      }
+    }
+
+    for (c in collectibles) {
+      if (!c.collected && abs(px - c.x) < 1.35f && abs((py + 0.9f) - c.y) < 1.45f) {
+        c.collected = true
+        sound.play(SfxType.COLLECT)
+        spawnSparks(c.x, c.y, 14, 0xFFF59E0B)
+        score += 120
+        val newCollected = saveData.collectedIds + c.id
+        var newUpgrades = saveData.upgrades
+        var newWeapons = saveData.unlockedWeapons
+        var newEquipped = saveData.equippedWeapon
+
+        when (c.kind) {
+          CollectibleKind.UPGRADE_TOKEN -> {
+            newUpgrades = newUpgrades.copy(tokens = newUpgrades.tokens + 1)
+            addCallout(c.x, c.y + 0.8f, "KINETIC CORE +1", 0xFFF59E0B)
+          }
+          CollectibleKind.WEAPON_CACHE -> {
+            val w = c.weaponGrant
+            if (w != null) {
+              newWeapons = newWeapons + w
+              newEquipped = w
+              addCallout(c.x, c.y + 0.8f, w.displayName.uppercase(), w.trailHex)
+            }
+          }
+          CollectibleKind.STORY_FRAGMENT -> {
+            storyNotice = c.storyText
+            storyNoticeTimer = 5.5f
+            addCallout(c.x, c.y + 0.8f, "LOG DECRYPTED", 0xFF22D3EE)
+          }
+        }
+        saveData =
+          saveData.copy(
+            collectedIds = newCollected,
+            upgrades = newUpgrades,
+            unlockedWeapons = newWeapons,
+            equippedWeapon = newEquipped,
+          )
+        saveManager.save(saveData)
+      }
+    }
+  }
+
+  private fun checkExit() {
+    if (bossDefeated && abs(px - exitX) < 2.8f && abs(py - exitY) < 2.2f) {
+      isVictory = true
+      playerState = PlayerState.VICTORY
+      vx = 0f
+      score += 500 + parkourScore
+      sound.play(SfxType.VICTORY)
+      triggerHaptic()
+      val bestT =
+        if (saveData.bestTimeSeconds <= 0f) elapsedSeconds else minOf(saveData.bestTimeSeconds, elapsedSeconds)
+      val nextChapter = (currentChapter + 1).coerceAtMost(LevelData.chapters.size)
+      saveData =
+        saveData.copy(
+          hasActiveRun = false,
+          unlockedChapters = saveData.unlockedChapters + nextChapter,
+          completedChapters = saveData.completedChapters + currentChapter,
+          bestTimeSeconds = bestT,
+          bestScore = maxOf(saveData.bestScore, score),
+          upgrades = saveData.upgrades.copy(tokens = saveData.upgrades.tokens + 1),
+        )
+      saveManager.save(saveData)
+    }
+  }
+
+  private fun updateParticlesAndTrails(dt: Float) {
+    val it = particles.iterator()
+    while (it.hasNext()) {
+      val pt = it.next()
+      pt.life -= dt
+      if (pt.life <= 0f) it.remove() else {
+        pt.vy += -18f * pt.gravityScale * dt
+        pt.x += pt.vx * dt
+        pt.y += pt.vy * dt
+      }
+    }
+
+    if (trailTimer > 0f) trailTimer = (trailTimer - dt).coerceAtLeast(0f)
+    val tIt = motionTrails.iterator()
+    while (tIt.hasNext()) {
+      val t = tIt.next()
+      t.alpha -= dt * 2.2f
+      if (t.alpha <= 0f) tIt.remove()
+    }
+
+    val cIt = callouts.iterator()
+    while (cIt.hasNext()) {
+      val c = cIt.next()
+      c.life -= dt
+      c.y += dt * 1.1f
+      if (c.life <= 0f) cIt.remove()
+    }
+  }
+
+  private fun smoothDamp(
+    current: Float,
+    target: Float,
+    currentVelocity: Float,
+    smoothTime: Float,
+    dt: Float,
+  ): Pair<Float, Float> {
+    val st = smoothTime.coerceAtLeast(0.01f)
+    val omega = 2f / st
+    val x = omega * dt
+    val expFactor = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x)
+    val change = current - target
+    val temp = (currentVelocity + omega * change) * dt
+    val nextVelocity = (currentVelocity - omega * temp) * expFactor
+    val nextPos = target + (change + temp) * expFactor
+    return nextPos to nextVelocity
+  }
+
+  private fun updateCamera(dt: Float) {
+    val camSens = saveData.settings.cameraSensitivity.coerceIn(0.6f, 1.5f)
+    val activeBoss = enemies.firstOrNull { it.type.isBoss && it.aiState != EnemyAIState.DEFEATED && abs(px - it.x) < 15.5f }
+
+    // Directional forward look-ahead: keeps protagonist slightly left-of-center when moving right
+    val desiredLead =
+      when {
+        abs(vx) > 0.8f -> (if (vx > 0f) 1.65f else -1.65f) + vx * 0.14f
+        else -> if (facingRight) 1.35f else -1.35f
+      }
+    camLeadOffset += (desiredLead - camLeadOffset) * minOf(1f, dt * 4.5f * camSens)
+
+    val rawTargetX =
+      if (activeBoss != null) {
+        val midX = (px + activeBoss.x) * 0.5f
+        val playerLeadX = px + camLeadOffset * 0.65f
+        playerLeadX * 0.55f + midX * 0.45f
+      } else {
+        px + camLeadOffset
+      }
+    val targetX = rawTargetX.coerceIn(minX + 3.8f, maxX - 3.8f)
+
+    // Predictive vertical framing: lower during crouch/slide, rise smoothly ahead of high jumps
+    val stanceOffsetY =
+      when (playerState) {
+        PlayerState.CROUCH, PlayerState.CRAWL, PlayerState.SLIDE, PlayerState.SLIDE_ATTACK, PlayerState.DIVE_ROLL -> -0.22f
+        else -> 0f
+      }
+    val predictiveVy = (vy * 0.045f).coerceIn(-0.42f, 0.55f)
+    val targetY = py + 1.15f + stanceOffsetY + predictiveVy
+
+    // Dynamic zoom framing for high jumps, boss fights, and wall runs
+    val isAcrobaticAir =
+      !grounded &&
+        (playerState in
+          setOf(
+            PlayerState.HIGH_JUMP,
+            PlayerState.LONG_JUMP,
+            PlayerState.FRONT_FLIP,
+            PlayerState.BACK_FLIP,
+            PlayerState.SIDE_FLIP,
+            PlayerState.AERIAL_TWIST,
+          ) || py > 3.2f || vy > 5.5f)
+    val targetZoom =
+      when {
+        activeBoss != null -> 0.86f
+        isAcrobaticAir -> 0.89f
+        playerState == PlayerState.WALL_RUN -> 0.94f
+        playerState == PlayerState.SPRINT -> 0.98f
+        else -> 1.03f
+      }
+
+    val smoothXTime = (0.14f / camSens).coerceIn(0.08f, 0.24f)
+    val smoothYTime = (0.18f / camSens).coerceIn(0.10f, 0.28f)
+    val (nx, nvx) = smoothDamp(camX, targetX, camVelX, smoothXTime, dt)
+    val (ny, nvy) = smoothDamp(camY, targetY, camVelY, smoothYTime, dt)
+    val (nz, nvz) = smoothDamp(camZoom, targetZoom, camZoomVel, 0.26f, dt)
+
+    camX = nx
+    camVelX = nvx
+    camY = ny
+    camVelY = nvy
+    camZoom = nz.coerceIn(0.80f, 1.12f)
+    camZoomVel = nvz
+    camShake = (camShake - dt * 1.9f).coerceAtLeast(0f)
+  }
+
+  private fun spawnDust(x: Float, y: Float, count: Int) {
+    val maxP = saveData.settings.graphicsQuality.maxParticles
+    repeat(count) {
+      if (particles.size >= maxP) return
+      particles.add(
+        Particle(
+          x = x + (Random.nextFloat() - 0.5f) * 0.5f,
+          y = y + 0.08f,
+          z = (Random.nextFloat() - 0.5f) * 0.4f,
+          vx = (Random.nextFloat() - 0.5f) * 3.2f,
+          vy = 1.0f + Random.nextFloat() * 2.4f,
+          life = 0.35f + Random.nextFloat() * 0.25f,
+          maxLife = 0.6f,
+          size = 4f + Random.nextFloat() * 4f,
+          colorHex = 0xFF94A3B8,
+          gravityScale = 0.35f,
+        )
+      )
+    }
+  }
+
+  private fun spawnSparks(x: Float, y: Float, count: Int, colorHex: Long) {
+    val maxP = saveData.settings.graphicsQuality.maxParticles
+    repeat(count) {
+      if (particles.size >= maxP) return
+      particles.add(
+        Particle(
+          x = x,
+          y = y,
+          z = (Random.nextFloat() - 0.5f) * 0.4f,
+          vx = (Random.nextFloat() - 0.5f) * 8.5f,
+          vy = 1.5f + Random.nextFloat() * 5.5f,
+          life = 0.28f + Random.nextFloat() * 0.28f,
+          maxLife = 0.56f,
+          size = 3f + Random.nextFloat() * 3.5f,
+          colorHex = colorHex,
+          gravityScale = 0.85f,
+        )
+      )
+    }
+  }
+
+  private fun addCallout(x: Float, y: Float, text: String, colorHex: Long) {
+    callouts.add(FloatingCallout(x, y, text, colorHex))
+  }
+
+  fun buildHudSnapshot(): HudSnapshot {
+    val activeBoss = enemies.firstOrNull { it.type.isBoss && it.aiState != EnemyAIState.DEFEATED && abs(px - it.x) < 18f }
+    val activeTutorial = tutorials.firstOrNull { px in it.minX..it.maxX }
+    val nearVault = findNearbyVaultObstacle() != null
+    val nearLadder = findOverlappingLadder() != null
+    val interactionHint =
+      when {
+        playerState == PlayerState.LEDGE_GRAB -> "Tap JUMP / INTERACT to Climb Up"
+        playerState == PlayerState.CRAWL -> "Overhead Duct — Stay Low to Clear"
+        nearLadder && playerState != PlayerState.CLIMBING -> "Push UP or INTERACT to Climb Ladder"
+        nearVault -> "Tap PARKOUR / INTERACT to Vault"
+        wallContactDir != 0 && !grounded -> "Tap JUMP to Wall-Kick"
+        else -> null
+      }
+
+    val obj1Done = checkpoints.getOrNull(0)?.activated == true || px >= 64f
+    val obj2Done = checkpoints.getOrNull(1)?.activated == true || px >= 113f
+    val collectedInChapter = collectibles.count { it.collected }
+    val obj3Done = collectibles.isEmpty() || collectedInChapter >= 2
+    val obj4Done = bossDefeated && isVictory
+    val bossLabel = currentChapterMeta.bossTitle
+    val objectives =
+      listOf(
+        MissionObjective("obj_1", "Breach Perimeter & Reach Relay 01", obj1Done),
+        MissionObjective("obj_2", "Ascend Wall Shaft & Cross Bridge", obj2Done),
+        MissionObjective("obj_3", "Recover Sector Intel & Cores ($collectedInChapter/${collectibles.size})", obj3Done),
+        MissionObjective("obj_4", "Neutralize $bossLabel & Extract", obj4Done),
+      )
+
+    val objective =
+      when {
+        isVictory -> "Extraction Complete"
+        !bossDefeated && px > 136f -> "Defeat $bossLabel"
+        bossDefeated -> "Reach the Extraction Point"
+        !obj1Done -> "Breach Sector Perimeter"
+        !obj2Done -> "Cross Wall Shaft & Crane Sector"
+        else -> "Advance to Extraction Zone"
+      }
+    return HudSnapshot(
+      chapterIndex = currentChapter,
+      chapterTitle = currentChapterMeta.title,
+      hp = hp,
+      maxHp = maxHp,
+      stamina = stamina,
+      maxStamina = maxStamina,
+      energyAmmo = energyAmmo,
+      energyMaxAmmo = energyMaxAmmo,
+      throwableAmmo = throwableAmmo,
+      throwableMaxAmmo = throwableMaxAmmo,
+      comboCount = comboCount,
+      score = score,
+      parkourScore = parkourScore,
+      elapsedSeconds = elapsedSeconds,
+      weapon = saveData.equippedWeapon,
+      unlockedWeapons = saveData.unlockedWeapons.toList().sortedBy { it.ordinal },
+      objective = objective,
+      objectives = objectives,
+      checkpointNotice = checkpointNotice,
+      storyNotice = storyNotice,
+      tutorialHeadline = activeTutorial?.headline,
+      tutorialDetail = activeTutorial?.detail,
+      interactionHint = interactionHint,
+      bossName = if (activeBoss != null) bossLabel else null,
+      bossHp = activeBoss?.hp ?: 0f,
+      bossMaxHp = activeBoss?.type?.maxHp ?: 1f,
+      bossPhase = activeBoss?.bossPhase ?: 1,
+      collectedCount = collectedInChapter,
+      totalCollectibles = collectibles.size,
+      playerState = playerState,
+      introActive = introActive,
+      introStep = introStep,
+      isDead = isDead,
+      isVictory = isVictory,
+      hasNextChapter = currentChapter < LevelData.chapters.size,
+      hapticPulseId = hapticPulseId,
+    )
+  }
+}

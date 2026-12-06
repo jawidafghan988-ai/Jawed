@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Shadow</string>
+    <string name="title_full">SHADOW: THE LAST RUN</string>
+    <string name="subtitle_tagline">2.5D STICKMAN PARKOUR &amp; MARTIAL ARTS</string>
+    <string name="btn_new_game">NEW RUN</string>
+    <string name="btn_continue">CONTINUE</string>
+    <string name="btn_chapters">CHAPTERS</string>
+    <string name="btn_weapons">WEAPONS</string>
+    <string name="btn_skills">SKILLS</string>
+    <string name="btn_settings">SETTINGS</string>
+    <string name="btn_credits">CREDITS</string>
+    <string name="btn_resume">RESUME</string>
+    <string name="btn_restart_checkpoint">CHECKPOINT</string>
+    <string name="btn_restart_level">RESTART CHAPTER</string>
+    <string name="btn_main_menu">MAIN MENU</string>
+</resources>
