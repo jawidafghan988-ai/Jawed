@@ -856,6 +856,29 @@ class GameEngine(
       ) {
         restHoldTimer = 0f
         enterPlayerState(PlayerState.IDLE, duration = 0f)
+      } else if (abs(moveDir) > 0.12f) {
+        // If the ceiling is too low to stand, move out using the current compact collider.
+        facingRight = moveDir > 0f
+        val restMove = CollisionSystem.stepCharacterPhysics(
+          startX = px,
+          startY = py,
+          startVx = moveDir * 1.15f,
+          startVy = 0f,
+          halfWidth = PhysicsConfig.PLAYER_HALF_WIDTH,
+          bodyHeight = CollisionSystem.playerHeightForState(playerState),
+          dt = dt,
+          minX = minX,
+          maxX = maxX,
+          platforms = platforms,
+          obstacles = obstacles,
+          wasGrounded = grounded,
+        )
+        px = restMove.x
+        py = restMove.y
+        vx = restMove.vx
+        vy = restMove.vy
+        grounded = restMove.grounded
+        groundPlatformId = restMove.groundPlatformId
       }
       return
     }
