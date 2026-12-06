@@ -244,6 +244,7 @@ class GameEngine(
     private set
   private var sprintLatched = false
   private var sprintExhausted = false
+  private var restHoldTimer = 0f
   var landingImpactIntensity = 0.45f
   var grounded = false
   var groundPlatformId: String? = null
@@ -443,6 +444,7 @@ class GameEngine(
     isGroundBraking = false
     sprintLatched = false
     sprintExhausted = false
+    restHoldTimer = 0f
     landingImpactIntensity = 0.45f
     grounded = false
     groundPlatformId = null
@@ -834,6 +836,45 @@ class GameEngine(
     val jumpMult = 1f + upg.jumpLevel * 0.06f
     val overheadBlocked = isOverheadBlocked()
     val inHitLock = playerState in HIT_LOCK_STATES
+
+    // Hold crouch while stationary to sit; hold the down direction to lie down.
+    if (playerState == PlayerState.REST_SIT || playerState == PlayerState.REST_LYING) {
+      vx = 0f
+      vy = 0f
+      if (playerState == PlayerState.REST_SIT && input.joystickY > 0.82f &&
+        CollisionSystem.hasClearBodyBox(px, py, PhysicsConfig.PLAYER_HALF_WIDTH, 0.42f, platforms, obstacles)
+      ) {
+        enterPlayerState(PlayerState.REST_LYING, duration = 0f)
+      }
+      val wantsToStand = !input.isCrouchOrDown() || abs(moveDir) > 0.12f || input.jumpBufferedTimer > 0f
+      if (wantsToStand &&
+        CollisionSystem.hasClearBodyBox(px, py, PhysicsConfig.PLAYER_HALF_WIDTH, PhysicsConfig.PLAYER_STAND_HEIGHT, platforms, obstacles)
+      ) {
+        restHoldTimer = 0f
+        enterPlayerState(PlayerState.IDLE, duration = 0f)
+      }
+      return
+    }
+
+    if (grounded && input.isCrouchOrDown() && abs(moveDir) < 0.08f && !overheadBlocked &&
+      playerState !in ATTACK_STATES && playerState !in HIT_LOCK_STATES &&
+      playerState !in TRAVERSAL_LOCK_STATES
+    ) {
+      restHoldTimer += dt
+      if (restHoldTimer >= 0.72f) {
+        val lieDown = input.joystickY > 0.82f
+        val targetHeight = if (lieDown) 0.42f else 0.78f
+        if (CollisionSystem.hasClearBodyBox(px, py, PhysicsConfig.PLAYER_HALF_WIDTH, targetHeight, platforms, obstacles)) {
+          vx = 0f
+          vy = 0f
+          enterPlayerState(if (lieDown) PlayerState.REST_LYING else PlayerState.REST_SIT, duration = 0f)
+          restHoldTimer = 0f
+          return
+        }
+      }
+    } else {
+      restHoldTimer = 0f
+    }
 
     // Weapon action button: fire Energy Bolt if Energy Weapon is equipped & has ammo, else cycle weapon
     if (!inHitLock &&
